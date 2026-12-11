@@ -9,19 +9,12 @@ chapter \<open>Abstract datatype for the abstract specification\<close>
 theory ADT_AI
 imports
   ArchADT_AI
+  DetSchedDefs_AI
 begin
 
-context begin interpretation Arch .
-
-requalify_consts
-  empty_context
-  init_A_st
+arch_requalify_consts
   ptable_lift
   ptable_rights
-  addrFromPPtr
-  ptrFromPAddr
-
-end
 
 text \<open>
   The general refinement calculus (see theory Simulation) requires
@@ -150,13 +143,15 @@ definition
      { ( (s, IdleMode, None),
          (s', KernelMode, Some Interrupt) ) |s s'.  (s, True, s') \<in> get_active_irq}"
 
-text \<open>
-  After kernel initialisation, the machine is in UserMode, running the initial thread.
-\<close>
-definition
-  Init_A :: "'a::state_ext state global_state set"
-where
-  "Init_A \<equiv> {((empty_context, init_A_st), UserMode, None)}"
+(* Kernel initialisation is currently not modelled. Instead, the initial states of the ADT are the
+   states that satisfy the full top-level invariants, including the det_ext properties needed for
+   the refinement theorem. This keeps the interface to the refinement proofs abstract and avoids
+   leaking kernel init or example state details into the main proofs. KernelInit_AI later shows that
+   Init_A is not empty. *)
+definition Init_A :: "det_state global_state set" where
+  "Init_A \<equiv> {((tc, s), m, None) |tc s m.
+               einvs s \<and> (m = UserMode \<and> ct_running s \<or> m = IdleMode \<and> ct_idle s) \<and>
+               scheduler_action s = resume_cur_thread \<and> valid_domain_list s \<and> 0 < domain_time s}"
 
 definition
   "user_memory_update um \<equiv> modify (\<lambda>ms.
@@ -248,7 +243,7 @@ text \<open>
    in restore_user_context, which is currently invisible to verification.
    The effect should be modelled in the ADT. *)
 definition
-  kernel_entry :: "event \<Rightarrow> user_context \<Rightarrow> (user_context,'z::state_ext_sched) s_monad"
+  kernel_entry :: "event \<Rightarrow> user_context \<Rightarrow> (user_context,'z::state_ext) s_monad"
   where
   "kernel_entry e tc \<equiv> do
     t \<leftarrow> gets cur_thread;
@@ -261,7 +256,7 @@ definition
 
 definition
   kernel_call_A
-    :: "event \<Rightarrow> ((user_context \<times> ('a::state_ext_sched state)) \<times> mode \<times> (user_context \<times> 'a state)) set"
+    :: "event \<Rightarrow> ((user_context \<times> ('a::state_ext state)) \<times> mode \<times> (user_context \<times> 'a state)) set"
   where
   "kernel_call_A e \<equiv>
       {(s, m, s'). s' \<in> fst (split (kernel_entry e) s) \<and>
@@ -269,21 +264,18 @@ definition
 
 text \<open>Putting together the final abstract datatype\<close>
 
-(* NOTE: the extensible abstract specification leaves the type of the extension
-     unspecified; later on, we will instantiate this type with det_ext from the
-     deterministic abstract specification as well as with unit.  The former is
-     used for refinement between the deterministic specification and C.  The
-     latter is used for refinement between the non-deterministic specification
-     and C. *)
-
 definition
   "observable_memory ms fs \<equiv> ms \<lparr>underlying_memory := option_to_0 \<circ> fs\<rparr>"
 
 definition
   "abs_state s \<equiv> s\<lparr>machine_state:= observable_memory (machine_state s) (user_mem s)\<rparr>"
 
+(* We define the ADT for det_ext specifically, instead of the generic state
+   extension type, because the invariants we need for the initial states include
+   det_ext properties. The det_ext instance is the instance we use for refinement
+   to C, so there is no loss of generality. *)
 definition
-  ADT_A :: "user_transition \<Rightarrow> (('a::state_ext_sched state) global_state, 'a observable, unit) data_type"
+  ADT_A :: "user_transition \<Rightarrow> (det_state global_state, det_ext observable, unit) data_type"
 where
  "ADT_A uop \<equiv>
   \<lparr> Init = \<lambda>s. Init_A, Fin = \<lambda>((tc,s),m,e). ((tc, abs_state s),m,e),

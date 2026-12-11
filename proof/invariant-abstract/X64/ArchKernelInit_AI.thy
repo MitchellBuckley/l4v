@@ -14,7 +14,7 @@ imports
   Arch_AI
 begin
 
-context Arch begin global_naming X64 (*FIXME: arch_split*)
+context Arch begin arch_global_naming
 
 text \<open>
   Showing that there is a state that satisfies the abstract invariants.
@@ -22,7 +22,11 @@ text \<open>
 
 lemmas ptr_defs = idle_thread_ptr_def init_irq_node_ptr_def
                   init_global_pml4_def init_global_pdpt_def init_global_pd_def
-lemmas state_defs = init_A_st_def init_kheap_def init_arch_state_def ptr_defs
+lemmas state_defs = init_A_st_def init_kheap_defs init_arch_state_def ptr_defs
+
+lemma is_aligned_init_irq_node_ptr:
+  "is_aligned init_irq_node_ptr (cte_level_bits + LENGTH(irq_len))"
+  by (simp add: is_aligned_def init_irq_node_ptr_def kernel_base_def cte_level_bits_def)
 
 lemma [simp]: "is_tcb (TCB t)" by (simp add: is_tcb_def)
 
@@ -58,7 +62,7 @@ lemma descendants_empty [simp]:
   "descendants_of x Map.empty = {}"
   by (clarsimp simp: descendants_of_def)
 
-lemma [simp]: "\<not>is_reply_cap Structures_A.NullCap"
+lemma reply_Null [simp]: "\<not>is_reply_cap NullCap"
   by (simp add: is_reply_cap_def)
 
 declare cap_range_NullCap [simp]
@@ -122,9 +126,8 @@ lemma init_irq_ptrs_eq:
   apply (erule_tac bnd="ucast (max_word :: irq) + 1"
               in shift_distinct_helper[rotated 3],
          safe intro!: plus_one_helper2,
-         simp_all add: ucast_le_ucast[where 'a=8 and 'b=64,simplified] up_ucast_inj_eq,
-         simp_all add: cte_level_bits_def word_bits_def up_ucast_inj_eq
-                       max_word_def)
+         simp_all add: ucast_le_ucast[where 'a=8 and 'b=64,simplified] up_ucast_inj_eq ucast_leq_mask,
+         simp_all add: cte_level_bits_def word_bits_def up_ucast_inj_eq mask_eq_exp_minus_1)
   done
 
 lemma in_kernel_base:
@@ -220,25 +223,26 @@ lemma cap_refs_respects_device_region_init[simp]:
    apply (clarsimp simp: cte_wp_at_caps_of_state cap_range_respects_device_region_def)
    done
 
+lemma tcb_cur_fpu_init_arch_tcb_False[simp]:
+  "tcb_cur_fpu init_arch_tcb = False"
+  by (simp add: init_arch_tcb_def)
+
 lemma kernel_mapping_slot: "0x1FF \<in> kernel_mapping_slots"
   by (auto simp: kernel_mapping_slots_def pptr_base_def pptrBase_def bit_simps)
 
 lemma valid_global_vspace_mappings_init_A_st: "valid_global_vspace_mappings init_A_st"
-  apply (simp add: valid_global_vspace_mappings_def state_defs obj_at_def)
-  apply (simp add: valid_pml4_kernel_mappings_def valid_pml4e_kernel_mappings_def obj_at_def
-                   valid_pdpt_kernel_mappings_def valid_pdpte_kernel_mappings_def
-                   valid_pd_kernel_mappings_def valid_pde_kernel_mappings_def)
-  apply (simp add: ptrFromPAddr_def pptrBase_def)
-  apply (simp add: pml4e_mapping_bits_def pdpte_mapping_bits_def pde_mapping_bits_def)
-  apply (simp add: canonical_address_of_mask mask_def)
-  apply (simp add: pptr_base_def pptrBase_def ptrFromPAddr_def bit_simps)
-  apply (intro conjI allI ballI impI exI[of _ X64VSpaceKernelWindow];
-         clarsimp; word_bitwise; simp)
-done
+  by (simp add: valid_global_vspace_mappings_def)
 
+(* interface lemma *)
+lemma ct_idle_init_A_st:
+  "ct_idle init_A_st"
+  unfolding init_A_st_def ct_in_state_def
+  by (clarsimp simp: pred_tcb_at_def obj_at_def state_defs)
+
+(* interface lemma *)
 lemma invs_A:
   "invs init_A_st" (is "invs ?st")
-  supply is_aligned_def[THEN meta_eq_to_obj_eq, THEN iffD2, simp]
+  supply is_aligned_def[THEN iffD2, simp]
   supply image_cong_simp [cong del]
   apply (simp add: invs_def)
   apply (rule conjI)
@@ -265,14 +269,13 @@ lemma invs_A:
     apply (clarsimp simp: valid_cs_def word_bits_def cte_level_bits_def
                           init_irq_ptrs_all_ineqs valid_tcb_def
                    split: if_split_asm)
-     apply (clarsimp simp: vmsz_aligned_def is_aligned_addrFromPPtr_n table_size is_aligned_shift
-                           pageBits_def ptTranslationBits_def)
+    apply (clarsimp simp: vmsz_aligned_def is_aligned_addrFromPPtr_n table_size is_aligned_shift
+                          pageBits_def ptTranslationBits_def)
    apply (simp add: pspace_aligned_init_A pspace_distinct_init_A)
-   apply (rule conjI)
-    apply (clarsimp simp: if_live_then_nonz_cap_def obj_at_def state_defs live_def hyp_live_def)
-   apply (rule conjI)
-    apply (clarsimp simp: zombies_final_def cte_wp_at_cases state_defs
-                          tcb_cap_cases_def is_zombie_def)
+   apply (clarsimp simp: if_live_then_nonz_cap_def obj_at_def state_defs live_def hyp_live_def
+                         arch_live_def arch_tcb_live_def)
+   apply (clarsimp simp: zombies_final_def cte_wp_at_cases state_defs ex_nonz_cap_to_def
+                         tcb_cap_cases_def is_zombie_def)
    apply (clarsimp simp: sym_refs_def state_refs_of_def state_defs state_hyp_refs_of_def)
   apply (rule conjI)
    apply (clarsimp simp: valid_mdb_def init_cdt_def no_mloop_def
@@ -287,7 +290,7 @@ lemma invs_A:
    apply (simp add: valid_ioc_def init_A_st_def init_ioc_def cte_wp_at_cases2)
    apply (intro allI impI, elim exE conjE)
    apply (case_tac obj, simp_all add: cap_of_def)
-   apply (clarsimp simp: init_kheap_def split: if_split_asm)
+   apply (clarsimp simp: init_kheap_defs split: if_split_asm)
   apply (rule conjI)
    apply (clarsimp simp: valid_idle_def pred_tcb_at_def obj_at_def state_defs valid_arch_idle_def)
   apply (rule conjI, clarsimp simp: only_idle_def pred_tcb_at_def obj_at_def state_defs)
@@ -301,14 +304,21 @@ lemma invs_A:
                          caps_of_state_init_A_st_Null is_master_reply_cap_to_def
                          valid_reply_masters_def valid_global_refs_def
                          valid_refs_def[unfolded cte_wp_at_caps_of_state])
-  apply (clarsimp, (thin_tac "_")+) (* use new proven assumptions, then drop them *)
-  apply (rule conjI)
-   apply (clarsimp simp: valid_arch_state_def)
+   apply (clarsimp, (thin_tac "_")+) (* use new proven assumptions, then drop them *)
    apply (rule conjI)
-    apply (clarsimp simp: valid_asid_table_def state_defs)
-   apply (simp add: valid_global_pts_def valid_global_pds_def valid_global_pdpts_def
-                    valid_arch_state_def state_defs obj_at_def a_type_def
-                    valid_cr3_def valid_x64_irq_state_def asid_wf_0)
+    apply (clarsimp simp: valid_arch_state_def)
+    apply (rule conjI)
+     apply (clarsimp simp: valid_asid_table_def state_defs)
+    apply (prop_tac "ioport_control_unique init_A_st")
+     apply (simp add: caps_of_state_init_A_st_Null ioport_control_unique_def)
+    apply (subgoal_tac "valid_ioports init_A_st")
+     apply (simp add: valid_global_pts_def valid_global_pds_def valid_global_pdpts_def
+                      valid_arch_state_def state_defs obj_at_def a_type_def
+                      valid_cr3_def valid_x64_irq_state_def asid_wf_0)
+    apply (clarsimp simp: valid_ioports_def caps_of_state_init_A_st_Null all_ioports_issued_def ran_def
+                          issued_ioports_def ioports_no_overlap_def
+                    cong: rev_conj_cong)
+  apply (rule conjI, clarsimp simp: valid_cur_fpu_def is_tcb_cur_fpu_def obj_at_def state_defs)
   apply (rule conjI)
    apply (clarsimp simp: valid_irq_node_def obj_at_def state_defs
                          is_cap_table_def wf_empty_bits
@@ -323,10 +333,6 @@ lemma invs_A:
   apply (rule conjI)
    apply (clarsimp simp: valid_irq_states_def state_defs init_machine_state_def
                          valid_irq_masks_def init_irq_masks_def)
-  apply (rule conjI)
-   apply (clarsimp simp: valid_ioports_def caps_of_state_init_A_st_Null all_ioports_issued_def ran_def
-                         issued_ioports_def ioports_no_overlap_def
-                   cong: rev_conj_cong)
   apply (rule conjI)
    apply (clarsimp simp: valid_machine_state_def state_defs
                          init_machine_state_def init_underlying_memory_def)
@@ -343,12 +349,11 @@ lemma invs_A:
   apply (rule conjI)
    apply (clarsimp simp: valid_global_objs_def state_defs valid_vso_at_def obj_at_def
                          a_type_simps empty_table_def vmsz_aligned_def kernel_mapping_slot
-                         is_aligned_shift bit_simps pdpte_ref_def valid_global_pdpt_def
-                         second_level_tables_def)
+                         is_aligned_shift bit_simps pdpte_ref_def pml4e_ref_def
+                         global_table_refs_def)
   apply (rule conjI)
    apply (simp add: valid_kernel_mappings_def state_defs
-                    valid_kernel_mappings_if_pm_def pml4e_ref_def
-                    ran_def second_level_tables_def)
+                    valid_kernel_mappings_if_pm_def pml4e_ref_def ran_def)
    apply (auto simp: kernel_mapping_slot split: if_split_asm)[1]
   apply (rule conjI)
    apply (clarsimp simp: equal_kernel_mappings_def state_defs obj_at_def)
@@ -375,6 +380,40 @@ lemma invs_A:
                   valid_refs_def[unfolded cte_wp_at_caps_of_state])
   done
 
-end
+
+(* Lemmas used in Refine *)
+
+context
+  notes [simp del] = global_pml4_def global_pdpt_def global_pd_def
+begin
+
+lemma init_arch_kheap_ArchObj:
+  "init_arch_kheap p = Some ko \<Longrightarrow> is_ArchObj ko"
+  by (auto simp: init_arch_kheap_def split: if_split_asm)
+
+lemma init_kheap_0:
+  "init_kheap 0 = None"
+  apply (clarsimp simp: init_kheap_defs idle_thread_ptr_def init_global_pml4_def
+                        init_global_pdpt_def init_global_pd_def kernel_base_def)
+  apply (rename_tac irq)
+  apply (cut_tac irq=irq in init_irq_ptrs_ineqs(1))
+  apply (simp add: init_irq_node_ptr_def kernel_base_def)
+  done
+
+lemma init_global_tables_distinct:
+  "init_global_pml4 \<noteq> init_global_pdpt"
+  "init_global_pml4 \<noteq> init_global_pd"
+  "init_global_pdpt \<noteq> init_global_pd"
+  by (simp_all add: init_global_pml4_def init_global_pdpt_def init_global_pd_def)
+
+lemma init_kheap_global_tables:
+  "init_kheap init_global_pml4 = Some (ArchObj (PageMapL4 global_pml4))"
+  "init_kheap init_global_pdpt = Some (ArchObj (PDPointerTable global_pdpt))"
+  "init_kheap init_global_pd = Some (ArchObj (PageDirectory global_pd))"
+  by (simp_all add: init_kheap_def init_arch_kheap_def init_global_tables_distinct)
+
+end (* simp del context *)
+
+end  (* Arch *)
 
 end

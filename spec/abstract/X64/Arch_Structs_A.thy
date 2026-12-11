@@ -8,12 +8,14 @@ chapter "x64-Specific Data Types"
 
 theory Arch_Structs_A
 imports
-  "ExecSpec.Arch_Structs_B"
+  ExecSpec.Arch_Structs_B
   ExceptionTypes_A
   VMRights_A
+  ArchVMAttributes_A
+  ExecSpec.Arch_Kernel_Config_Lemmas
 begin
 
-context Arch begin global_naming X64_A
+context Arch begin arch_global_naming (A)
 
 text \<open>
 This theory provides architecture-specific definitions and datatypes
@@ -60,12 +62,6 @@ where
 
 section \<open>Architecture-specific objects\<close>
 
-datatype table_attr = Accessed | CacheDisabled | WriteThrough | ExecuteDisable
-type_synonym table_attrs = "table_attr set"
-
-datatype frame_attr = PTAttr table_attr | Global | PAT | Dirty
-type_synonym frame_attrs = "frame_attr set"
-
 datatype pml4e
      = InvalidPML4E
      | PDPointerTablePML4E
@@ -81,7 +77,7 @@ datatype pdpte
          (pdpt_rights : vm_rights)
      | HugePagePDPTE
          (pdpt_frame : obj_ref)
-         (pdpt_frame_attrs : frame_attrs)
+         (pdpt_attrs : vm_attributes)
          (pdpt_rights : vm_rights)
 
 datatype pde
@@ -92,14 +88,14 @@ datatype pde
          (pde_rights : cap_rights)
       | LargePagePDE
          obj_ref
-         (pde_page_attrs : frame_attrs)
+         (pde_attrs : vm_attributes)
          (pde_rights: cap_rights)
 
 datatype pte
       = InvalidPTE
       | SmallPagePTE
          (pte_frame: obj_ref)
-         (pte_frame_attrs : frame_attrs)
+         (pte_attrs : vm_attributes)
          (pte_rights : cap_rights)
 
 
@@ -129,12 +125,19 @@ datatype iorte =
    (context_table : obj_ref)
    (iorte_present : bool)
 
+type_synonym pt_index_len = 9
+type_synonym pt_index = "pt_index_len word"
+
+(* Sanity check *)
+lemma "LENGTH(pt_index_len) = ptTranslationBits"
+  by (simp add: ptTranslationBits_def)
+
 datatype arch_kernel_obj =
    ASIDPool "9 word \<rightharpoonup> obj_ref"
- | PageTable "9 word \<Rightarrow> pte"
- | PageDirectory "9 word \<Rightarrow> pde"
- | PDPointerTable "9 word \<Rightarrow> pdpte"
- | PageMapL4 "9 word \<Rightarrow> pml4e"
+ | PageTable "pt_index \<Rightarrow> pte"
+ | PageDirectory "pt_index \<Rightarrow> pde"
+ | PDPointerTable "pt_index \<Rightarrow> pdpte"
+ | PageMapL4 "pt_index \<Rightarrow> pml4e"
  | DataPage bool vmpage_size
 (* FIXME x64-vtd:
  | IORootTable "16 word \<Rightarrow> iorte"
@@ -256,7 +259,6 @@ datatype X64IRQState =
       (IRQPin : machine_word)
       (IRQLevel : machine_word)
       (IRQPolarity : machine_word)
-      (IRQMasked : bool)
 
 definition
   arch_is_frame_type :: "aobject_type \<Rightarrow> bool"
@@ -309,7 +311,9 @@ record arch_state =
   x64_current_cr3           :: "X64_A.cr3"
   x64_allocated_io_ports    :: "X64_A.io_port \<Rightarrow> bool"
   x64_num_ioapics           :: "64 word"
+  x64_ioapic_nirqs          :: "machine_word \<Rightarrow> 8 word"
   x64_irq_state             :: "8 word \<Rightarrow> X64_A.X64IRQState"
+  x64_current_fpu_owner     :: "obj_ref option"
 
 (* FIXME x64-vtd:
   x64_num_io_domain_bits    :: "16 word"
@@ -319,7 +323,7 @@ record arch_state =
 
 end_qualify
 
-context Arch begin global_naming X64_A
+context Arch begin arch_global_naming (A)
 
 definition
   pd_shift_bits :: "nat" where
@@ -403,17 +407,22 @@ section "Arch-specific TCB"
 
 qualify X64_A (in Arch)
 
-text \<open> Arch-specific part of a TCB: this must have at least a field for user context. \<close>
+text \<open>
+  Arch-specific part of a TCB: this must have at least a field for user context.
+  @{text tcb_cur_fpu} is a ghost variable used to used to track within the tcb whether it is the
+  current fpu owner, so that we are able to determine whether a tcb is live without needing to look
+  at global state.\<close>
 record arch_tcb =
   tcb_context :: user_context
+  tcb_cur_fpu :: bool
 
 end_qualify
 
-context Arch begin global_naming X64_A
+context Arch begin arch_global_naming (A)
 
 definition
   default_arch_tcb :: arch_tcb where
-  "default_arch_tcb \<equiv> \<lparr>tcb_context = new_context\<rparr>"
+  "default_arch_tcb \<equiv> \<lparr>tcb_context = new_context, tcb_cur_fpu = False\<rparr>"
 
 text \<open> Accessors for @{text "tcb_context"} inside @{text "arch_tcb"}.
   These are later used to implement @{text as_user}, i.e.\ need to be
@@ -438,7 +447,7 @@ definition
   arch_tcb_set_registers :: "(register \<Rightarrow> machine_word) \<Rightarrow> arch_tcb \<Rightarrow> arch_tcb"
 where
   "arch_tcb_set_registers regs a_tcb \<equiv>
-    a_tcb \<lparr> tcb_context := UserContext (fpu_state (tcb_context a_tcb)) regs \<rparr>"
+    a_tcb \<lparr> tcb_context := UserContext (user_fpu_state (tcb_context a_tcb)) regs \<rparr>"
 
 definition
   arch_tcb_get_registers :: "arch_tcb \<Rightarrow> register \<Rightarrow> machine_word"

@@ -14,7 +14,7 @@ theory ArchVSpaceAcc_A
 imports KHeap_A
 begin
 
-context Arch begin global_naming ARM_A
+context Arch begin arch_global_naming (A)
 
 text \<open>
   This part of the specification is fairly concrete as the machine architecture
@@ -56,7 +56,7 @@ definition
  "set_asid_pool ptr pool \<equiv> set_object ptr (ArchObj (arch_kernel_obj.ASIDPool pool))"
 
 definition
-  get_pd :: "obj_ref \<Rightarrow> (12 word \<Rightarrow> pde,'z::state_ext) s_monad" where
+  get_pd :: "obj_ref \<Rightarrow> (pd_index \<Rightarrow> pde,'z::state_ext) s_monad" where
   "get_pd ptr \<equiv> do
      kobj \<leftarrow> get_object ptr;
      (case kobj of ArchObj (PageDirectory pd) \<Rightarrow> return pd
@@ -64,17 +64,12 @@ definition
    od"
 
 definition
-  set_pd :: "obj_ref \<Rightarrow> (12 word \<Rightarrow> pde) \<Rightarrow> (unit,'z::state_ext) s_monad" where
+  set_pd :: "obj_ref \<Rightarrow> (pd_index \<Rightarrow> pde) \<Rightarrow> (unit,'z::state_ext) s_monad" where
   "set_pd ptr pd \<equiv> set_object ptr (ArchObj (PageDirectory pd))"
 
-definition
-  set_current_pd :: "paddr \<Rightarrow> unit machine_monad"
-where
-  "set_current_pd pd \<equiv> do
-     dsb;
-     writeTTBR0 ((pd && 0xffffe000) || 0x18);
-     isb
-   od"
+text \<open>Write a page directory address to TTBR0\<close>
+definition write_ttbr0_ptr :: "paddr \<Rightarrow> unit machine_monad" where
+  "write_ttbr0_ptr pd \<equiv> writeTTBR0 ((pd && 0xffffe000) || 0x18)"
 
 text \<open>The following function takes a pointer to a PDE in kernel memory
   and returns the actual PDE.\<close>
@@ -99,7 +94,7 @@ definition
 
 
 definition
-  get_pt :: "obj_ref \<Rightarrow> (word8 \<Rightarrow> pte,'z::state_ext) s_monad" where
+  get_pt :: "obj_ref \<Rightarrow> (pt_index \<Rightarrow> pte,'z::state_ext) s_monad" where
   "get_pt ptr \<equiv> do
      kobj \<leftarrow> get_object ptr;
      (case kobj of ArchObj (PageTable pt) \<Rightarrow> return pt
@@ -107,7 +102,7 @@ definition
    od"
 
 definition
-  set_pt :: "obj_ref \<Rightarrow> (word8 \<Rightarrow> pte) \<Rightarrow> (unit,'z::state_ext) s_monad" where
+  set_pt :: "obj_ref \<Rightarrow> (pt_index \<Rightarrow> pte) \<Rightarrow> (unit,'z::state_ext) s_monad" where
   "set_pt ptr pt \<equiv> set_object ptr (ArchObj (PageTable pt))"
 
 text \<open>The following function takes a pointer to a PTE in kernel memory

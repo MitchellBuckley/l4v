@@ -78,6 +78,8 @@ sig
   val get_defined_functions : csenv -> Region.Wrap.region Symtab.table
   val get_read_globals : csenv -> modify_var Binaryset.set Symtab.table
   val is_recursivefn : csenv -> string -> bool
+  val is_exit_stub : csenv -> string -> bool  (* DONT_RETURN without body *)
+  val is_exiting_fn : csenv -> string -> bool (* DONT_RETURN or calls DONT_RETURN *)
   val mvar_traverse : csenv -> csenv
   val get_modified_global_locns : csenv -> string Binaryset.set MVar_Table.table
   val calc_untouched_globals : csenv -> int ctype MSymTab.table
@@ -102,6 +104,8 @@ sig
   type asm_stmt_elements = (string * bool * expr option * expr list)
   val split_asm_stmt : Absyn.statement_node -> asm_stmt_elements
   val merge_asm_stmt : asm_stmt_elements -> Absyn.statement_node
+  (* Errors and warnings for inline asm statements *)
+  val check_asm_stmt : csenv -> Absyn.statement -> unit
 
   val get_globals_rcd : csenv -> senv
 
@@ -334,6 +338,7 @@ datatype csenv (* CalculateState environment *) =
                  addressed : expr list MSymTab.table,
                  embedded_fncalls : fncall_type Binaryset.set,
                  recursive_functions : string Binaryset.set,
+                 exiting_functions : string Binaryset.set,
                  defined_functions : Region.Wrap.region Symtab.table,
                  modifies : modify_var Binaryset.set Symtab.table,
                  modify_locs : string Binaryset.set MVar_Table.table,
@@ -390,6 +395,12 @@ fun function_specs (CSE {fnspecs,...}) = fnspecs
 fun is_recursivefn (CSE {recursive_functions,...}) s =
     Binaryset.member(recursive_functions, s)
 
+fun is_exiting_fn (CSE {exiting_functions,...}) s =
+    Binaryset.member(exiting_functions, s)
+
+fun is_exit_stub (env as CSE {defined_functions,...}) s =
+    is_exiting_fn env s andalso not (Symtab.defined defined_functions s)
+
 fun get_modified_global_locns (CSE {modify_locs,...}) = modify_locs
 
 fun emptycse ({anon_vars,owners,allow_underscore_idents = aui,munge_info_fname,...} : s2s_config)=
@@ -408,6 +419,7 @@ fun emptycse ({anon_vars,owners,allow_underscore_idents = aui,munge_info_fname,.
          defined_functions = Symtab.empty,
          embedded_fncalls = Binaryset.empty fncall_cmp,
          recursive_functions = Binaryset.empty String.compare,
+         exiting_functions = Binaryset.empty String.compare,
          modifies = Symtab.empty, modify_locs = MVar_Table.empty,
          typedefs = [], fnspecs = Symtab.empty, read_globals = Symtab.empty,
          globinits = MSymTab.empty, owners = owners, munge_info_fname = munge_info_fname}
@@ -429,14 +441,16 @@ end
 local
   open FunctionalRecordUpdate
   (* see http://mlton.org/FunctionalRecordUpdate *)
-  fun cse_makeUpdate z = makeUpdate26 z
+  fun cse_makeUpdate z = makeUpdate27 z
   fun update_CSE z = let
     fun from senv aui anon_vars fninfo hpfninfo vars local_aliases mangled_vars scope enumenv
              array_mentions
              heaptypes call_info addressed embedded_fncalls modifies
              defined_functions recursive_functions caller_info
-             modify_locs typedefs fnspecs read_globals globinits owners munge_info_fname =
+             modify_locs typedefs fnspecs read_globals globinits owners munge_info_fname
+             exiting_functions =
         {senv = senv, anon_vars = anon_vars, fninfo = fninfo, vars = vars,
+         exiting_functions = exiting_functions,
          local_aliases = local_aliases, mangled_vars = mangled_vars, hpfninfo = hpfninfo,
          scope = scope, enumenv = enumenv, array_mentions = array_mentions,
          heaptypes = heaptypes, call_info = call_info, addressed = addressed,
@@ -447,12 +461,15 @@ local
          read_globals = read_globals, globinits = globinits, owners = owners,
          munge_info_fname = munge_info_fname}
     (* fields in reverse order to above *)
-    fun from' munge_info_fname owners globinits read_globals fnspecs typedefs modify_locs caller_info
+    fun from' exiting_functions
+              munge_info_fname owners globinits read_globals fnspecs typedefs modify_locs
+              caller_info
               recursive_functions defined_functions modifies embedded_fncalls
               addressed call_info heaptypes array_mentions enumenv scope mangled_vars
               local_aliases vars
               hpfninfo fninfo anon_vars aui senv =
         {senv = senv, anon_vars = anon_vars, fninfo = fninfo, vars = vars, scope = scope,
+         exiting_functions = exiting_functions,
          hpfninfo = hpfninfo, local_aliases = local_aliases, mangled_vars = mangled_vars,
          allow_underscore_idents = aui,
          enumenv = enumenv, array_mentions = array_mentions,
@@ -470,12 +487,13 @@ local
               call_info, addressed, embedded_fncalls, modifies,
               defined_functions, recursive_functions, caller_info,
               modify_locs, typedefs, fnspecs, read_globals, globinits,owners,
-              allow_underscore_idents = aui} =
+              allow_underscore_idents = aui, exiting_functions} =
         f senv aui anon_vars fninfo hpfninfo vars local_aliases mangled_vars scope enumenv
           array_mentions
           heaptypes call_info addressed embedded_fncalls modifies
           defined_functions recursive_functions caller_info
           modify_locs typedefs fnspecs read_globals globinits owners munge_info_fname
+          exiting_functions
   in
     cse_makeUpdate (from, from', to)
   end z
@@ -541,6 +559,8 @@ fun cse_fupddefined_functions f (CSE cse) =
     CSE (update_CSE cse (U #defined_functions (f (#defined_functions cse))) $$)
 fun cse_fupdrecursive_functions f (CSE cse) =
     CSE (update_CSE cse (U #recursive_functions (f (#recursive_functions cse))) $$)
+fun cse_fupdexiting_functions f (CSE cse) =
+    CSE (update_CSE cse (U #exiting_functions (f (#exiting_functions cse))) $$)
 fun cse_fupdfnspecs f (CSE cse) =
     CSE (update_CSE cse (U #fnspecs (f (#fnspecs cse))) $$)
 fun cse_fupdglobinits f (CSE cse) =
@@ -882,12 +902,12 @@ fun process_type (posrange as (l,r)) (ty, env) =
         | SOME sz_e => let
             val sz_i = ti (consteval ecenv sz_e)
           in
-            if sz_i < 1 then let
-                val region = Region.make{left=l,right=r}
-              in
-                raise Fail ("Array in area "^Region.toString region^
-                            " has non-positive size "^Int.toString sz_i)
-              end
+            if sz_i < 1 then
+              (Feedback.errorStr'(l, r,
+                                  "Array has non-positive size " ^
+                                  Int.toString sz_i ^
+                                  "; zero-length arrays are not supported");
+               env')
             else
               new_array (constify_abtype ecenv elty, sz_i) env'
           end
@@ -1429,7 +1449,7 @@ fun process_decl fname (d:declaration wrap) (e as CSE {senv,...}) = let
 in
   case node d of
     VarDecl (ty,s,storage_specs,iopt,attrs) => let
-      val s = if node s = phantom_state_name then
+      val s = if node s = phantom_state_name orelse node s = global_heap then
                 (Feedback.errorStr'
                      (left s, right s,
                       "Not allowed to use this as a variable name");
@@ -1462,28 +1482,30 @@ in
           (* calculate the size of an initialised incomplete array *)
           case ty of
             Array(elty, NONE) => let
+              fun err msg = (Feedback.errorStr'(left d, right d, msg); ty)
             in
               case iopt of
                 NONE => let
                 in
                   case fname of
                     SOME fnm => if not is_extern then
-                                  raise Fail ("Array "^str^" in function "^fnm^
-                                              " must be given a size or an \
-                                              \initialiser")
+                                  err ("Array "^str^" in function "^fnm^
+                                       " must have a size or an \
+                                       \initializer")
                                 else ty
                   | NONE => ty
                 end
               | SOME (InitE _) =>
-                  raise Fail ("Array "^str^" initialised with non-constant "^
-                              "expression")
+                  err ("Array "^str^" initialized with non-constant "^
+                       "expression")
               | SOME (InitList ilist) => let
                   val sz = complit.find_ilist_size ecenv ilist
-                  val _ = if sz = 0 then
-                            raise Fail "Array given empty initializer"
-                          else ()
                 in
-                  Array(elty, SOME (expr_int (IntInf.fromInt sz)))
+                  if sz = 0 then
+                    err ("Array "^str^" has empty initializer; \
+                         \zero-length arrays are not supported")
+                  else
+                    Array(elty, SOME (expr_int (IntInf.fromInt sz)))
                 end
             end
           | _ => ty
@@ -1508,14 +1530,16 @@ in
       val mvinfo = MungedVar {munge = munged_name,
                               owned_by = StmtDecl.get_owned_by attrs}
       val var_e = ewrap(Var (str, ref (SOME (vty, mvinfo))), left s, right s)
-      val (inits, proc_expr_opt, e) =
+      (* proc_exprs are the expressions of the initialiser that still need to be
+         processed, i.e. analysed for function calls, global reads, etc. *)
+      val (inits, proc_exprs, e) =
           case iopt of
             NONE => let
             in
               case fname of
-                NONE => ([], NONE, e)
+                NONE => ([], [], e)
               | SOME _ => ([swrap(LocalInit var_e, left s, right s)],
-                           NONE,
+                           [],
                            e)
             end
           | SOME (InitE exp) => let
@@ -1545,11 +1569,7 @@ in
                           | SOME _ => ()
                 in
                   ([w (AssignFnCall(SOME var_e, e_fn, args))],
-                   let
-                     fun foldthis (e,acc) = ebogwrap(BinOp(Plus,e,acc))
-                   in
-                     SOME (List.foldl foldthis e_fn args)
-                   end,
+                   e_fn :: args,
                    e)
                 end
               | _ => let
@@ -1557,7 +1577,7 @@ in
                             NONE => cse_fupdglobinits (MSymTab.update (munged_name, exp)) e
                           | _ => e
                 in
-                  ([w (Assign(var_e, exp))], SOME exp, e)
+                  ([w (Assign(var_e, exp))], [exp], e)
                 end
             end
           | SOME (InitList ilist) => let
@@ -1568,14 +1588,16 @@ in
                     NONE => cse_fupdglobinits (MSymTab.update (munged_name, exp)) e
                   | _ => e
             in
-              ([w (Assign(var_e, exp))], SOME exp, e)
+              (* Only process the initialiser expression list. The type of the
+                 overall compound literal has already been processed. *)
+              ([w (Assign(var_e, exp))], inits_to_elist I (InitList ilist) [], e)
             end
       val d' = wrap(VarDecl(ty,s,storage_specs,NONE,attrs), left d, right d)
       val e =
-          case proc_expr_opt of
-              NONE => e
-            | SOME exp => #1 (process_expr RV fname e exp)
-                          (* ignore global reads done by initialiser *)
+          case proc_exprs of
+              [] => e
+            | _ => #1 (process_exprs RV fname e (map E proc_exprs))
+                   (* ignore global reads done by initialiser *)
       val (globalinits, localinits) =
           case fname of
               NONE => (inits, [])
@@ -1639,30 +1661,33 @@ in
             NONE => e
           | SOME (fn_modifies slist) => let
               fun doit (varname, e) =
-                  case Symtab.lookup (get_vars e) varname of
-                    NONE => let
-                    in
-                      if varname = phantom_state_name then
-                        add_modification fname PhantomState e
-                      else if varname = ghost_state_name then
-                        add_modification fname GhostState e
-                      else
-                        (Feedback.errorStr'(left fname0, right fname0,
-                                            "MODIFIES spec for function "^fname^
-                                            " mentions non-existent variable "^
-                                            varname);
-                         e)
-                    end
-                  | SOME vis => let
-                    in
-                      case List.find is_global vis of
-                        NONE =>
-                        (Feedback.errorStr'(left fname0, right fname0,
-                                            "MODIFIES spec for function "^fname^
-                                            " mentions non-global variable "^
-                                            varname); e)
-                      | SOME vi => add_modification fname (M vi) e
-                    end
+                  if varname = global_heap then
+                    add_modification fname TheHeap e
+                  else
+                    case Symtab.lookup (get_vars e) varname of
+                      NONE => let
+                      in
+                        if varname = phantom_state_name then
+                          add_modification fname PhantomState e
+                        else if varname = ghost_state_name then
+                          add_modification fname GhostState e
+                        else
+                          (Feedback.errorStr'(left fname0, right fname0,
+                                              "MODIFIES spec for function "^fname^
+                                              " mentions non-existent variable "^
+                                              varname);
+                           e)
+                      end
+                    | SOME vis => let
+                      in
+                        case List.find is_global vis of
+                          NONE =>
+                          (Feedback.errorStr'(left fname0, right fname0,
+                                              "MODIFIES spec for function "^fname^
+                                              " mentions non-global variable "^
+                                              varname); e)
+                        | SOME vi => add_modification fname (M vi) e
+                      end
             in
               if null slist then
                 cse_fupdmodifies
@@ -1721,6 +1746,83 @@ in
     mod1 = (case ret of NONE => [] | SOME expr => [(NONE, "=r", expr)]),
     mod2 = map (fn expr => (NONE, "r", expr)) args,
     mod3 = []}}
+end
+
+(* Avoid later Isabelle type errors and exceptions. Instead provide more readable
+   error messages in standalone parser and install_C_file by explicitly checking
+   asm statements for type wellformedness (lvalue, width, etc). *)
+fun check_asm_stmt cse (s : statement) = let
+  val word_width = int_width ImplementationNumbers.ptr_t
+  val word_str = IntInf.toString word_width
+  fun err e msg = Feedback.errorStr'(eleft e, eright e, msg)
+  fun operand kind cstr e =
+      "asm " ^ kind ^ " operand \"" ^ cstr ^ "\"(" ^
+      (case enode e of Var (nm, _) => nm | _ => "...") ^ ")"
+  fun is_lvalue e =
+      case enode e of
+        Var _ => true
+      | Deref _ => true
+      | ArrayDeref _ => true
+      | StructDot (e', _) => is_lvalue e' orelse ptr_type (cse_typing cse e')
+      | _ => false
+  (* checks for output parameters *)
+  fun check_output (_, cstr, e) = let
+    val ty = cse_typing cse e
+    val pfx = operand "output" cstr e ^ " has type " ^ tyname ty ^ ". "
+  in
+    if not (is_lvalue e) then
+      err e (operand "output" cstr e ^ " is not an lvalue.")
+    else
+      case ty of
+        Unsigned i =>
+          if int_width i = word_width
+          then ()
+          else err e (pfx ^ "Its width (" ^ IntInf.toString (int_width i) ^
+                      ") does not match the machine word width (" ^ word_str ^ ").")
+      | Signed _ =>
+          err e (pfx ^ "Only unsigned types are allowed.")
+      | _ =>
+          err e (pfx ^ "Asm outputs must be lvalues of an unsigned integer type of \
+                        \machine word width (" ^ word_str ^ ").")
+  end
+  (* checks for input parameters *)
+  fun check_input (_, cstr, e) = let
+    val ty = cse_typing cse e
+    val pfx = operand "input" cstr e ^ " has type " ^ tyname ty
+    val width = case ty of
+                  Signed i => SOME (int_width i)
+                | Unsigned i => SOME (int_width i)
+                | PlainChar => SOME ImplementationNumbers.charWidth
+                | Bool => SOME ImplementationNumbers.boolWidth
+                | EnumTy _ => SOME (int_width Int)
+                | _ => NONE
+  in
+    case (ty, width) of
+      (Array _, _) => ()  (* Ok, decays to a pointer *)
+    | (Ptr _, _) => ()
+    | (_, SOME w) =>
+        if w <= word_width
+        then ()
+        else err e (pfx ^ ", which is wider than the machine word width (" ^ word_str ^
+                    ") and would be truncated.")
+    | (_, NONE) =>
+        err e (pfx ^ ", which is not a scalar.")
+  end
+  val supported =
+      (K true (split_asm_stmt (snode s)))
+      handle Fail msg =>
+        (Feedback.warnStr'(sleft s, sright s,
+           "inline asm statement is not in the supported subset (" ^ msg ^
+           "); it will be translated but SimplExport will fail.");
+         false)
+in
+  if not supported
+  then ()
+  else
+    case snode s of
+      AsmStmt {asmblock = {mod1, mod2, ...}, ...} =>
+        (List.app check_output mod1; List.app check_input mod2)
+    | _ => ()
 end
 
 fun process_blockitem fname e bi = let
@@ -1908,6 +2010,7 @@ in
         end
       val (e,grs) = List.foldl handle_mod (e, Binaryset.empty expr_compare) mod1
       val (e,grs) = List.foldl handle_mod (e, grs) mod2
+      val _ = check_asm_stmt e stmt
     in
       (prechaos grs [stmt],
        fold (add_modification fname) [TheHeap, PhantomState, AllGlobals] e)
@@ -2242,6 +2345,233 @@ fun mvar_finalise env = let
     cse_fupdmodifies (Symtab.map (K upd)) env
   end
 
+(*  Exiting functions
+
+    An "exit stub" is a DONT_TRANSLATE function with DONT_RETURN. The generated
+    specification body of such a function ends in a THROW. The callers are
+    analysed here (amongst other things) to never catch this exception.
+
+    A function with translated body is "exiting" if it is declared noreturn
+    and calls an exiting function. It is translated without the
+    TRY .. CATCH SKIP END statement that usual C functions have, to allow the
+    exit exception to propagate to the top.
+
+    The checks below make sure that these exit exceptions cannot be caught by
+    accident. The things we rule out are:
+      - function-level TRY/CATCH. This means no return statements are allowed
+        in exiting functions.
+      - TRY/CATCH handlers for break in switch statements.
+      - TRY/CATCH handlers for break and continue in loops. *)
+
+fun exit_analysis (decls : ext_decl list) env = let
+  val defined = get_defined_functions env
+  fun is_defined f = isSome (Symtab.lookup defined f)
+  fun specs f = valOf (Symtab.lookup (function_specs env) f) handle Option => []
+  (* Handle name mangling for __ attributes *)
+  fun noreturn_attr s =
+      s = "noreturn" orelse rmUScoreSafety s = "__noreturn__"
+  fun is_noreturn f = isSome (has_IDattribute noreturn_attr (specs f))
+  (* Source region of a function for error messages *)
+  fun fn_region f =
+      case Symtab.lookup defined f of
+        SOME r => r
+      | NONE =>
+          (case Symtab.lookup (get_vars env) f of
+             NONE => Region.bogus
+           | SOME vis => (case List.find is_global vis of
+                            NONE => Region.bogus
+                          | SOME vi => declpos vi))
+  fun fn_err f msg = Feedback.errorStr (fn_region f, msg)
+
+  (* Find exit stubs and make sure DONT_RETURN functions have no body *)
+  val (bad_stubs, stubs) =
+      List.partition is_defined
+                     (List.filter
+                          (fn f => List.exists (fn s => s = dont_return) (specs f))
+                          (get_functions env))
+  val _ = List.app (fn f => fn_err f ("DONT_RETURN on function " ^ f ^
+                                      ", which has a translated body"))
+                   bad_stubs
+
+  fun direct_callees f =
+      case Symtab.lookup (get_callgraph env) f of
+        NONE => []
+      | SOME set => List.mapPartial (fn DirectCall g => SOME g | _ => NONE)
+                                    (Binaryset.listItems set)
+  (* For each function in the set, add all callers with noreturn attribute,
+     and repeat until saturated *)
+  fun add_noreturn_callers set = let
+    fun add (f, (set, changed)) =
+        if not (Binaryset.member(set, f)) andalso is_noreturn f andalso
+           List.exists (fn g => Binaryset.member(set, g)) (direct_callees f)
+        then (Binaryset.add(set, f), true)
+        else (set, changed)
+    val (set', changed) = List.foldl add (set, false) (Symtab.keys defined)
+  in
+    if changed then add_noreturn_callers set' else set'
+  end
+  (* The exiting functions are exactly the noreturn callers of stubs *)
+  val exiting = add_noreturn_callers
+                  (Binaryset.addList(Binaryset.empty String.compare, stubs))
+  fun is_exiting f = Binaryset.member(exiting, f)
+  val noret = ", which is or calls a DONT_RETURN function"
+
+  (* Checks for stubs: must have MODIFIES space and noreturn compiler attribute *)
+  fun check_stub f = let
+    val _ = if isSome (get_modifies env f) then ()
+            else fn_err f ("DONT_RETURN function " ^ f ^
+                           " needs a MODIFIES annotation")
+    val _ = if is_noreturn f then ()
+            else fn_err f ("DONT_RETURN function " ^ f ^
+                           " is not declared noreturn")
+  in
+    if List.exists (fn fnspec _ => true | _ => false) (specs f) then
+      fn_err f ("FNSPEC is not supported for DONT_RETURN function " ^ f)
+    else ()
+  end
+
+  (* Basic checks for exiting functions: must be void and not recursive *)
+  fun check_exiting f = let
+    val _ = if get_rettype f env = SOME Void then ()
+            else fn_err f ("Function " ^ f ^ noret ^
+                           ", must have return type void")
+  in
+    if is_recursivefn env f then
+      fn_err f ("Function " ^ f ^ noret ^ ", is recursive")
+    else ()
+  end
+
+  (* check that f is itself exiting when it calls any exiting function *)
+  fun check_caller f =
+      if is_exiting f then ()
+      else
+        case List.find is_exiting (direct_callees f) of
+          NONE => ()
+        | SOME g => fn_err f ("Function " ^ f ^ " calls " ^ g ^ noret ^
+                              ", but " ^ f ^ " is not declared noreturn")
+
+  (* Function references in expressions. noreturn functions should not be called
+     in deeper expressions or be used as function pointers.
+     - exiting_ref is for Var only
+     - check_expr below goes through all expressions. *)
+  fun exiting_ref e =
+      case enode e of
+        Var(s, info) => let
+          val is_fn = case !info of
+                        NONE => true
+                      | SOME (_, FunctionName) => true
+                      | _ => false
+        in
+          if is_fn andalso is_exiting s then SOME s else NONE
+        end
+      | _ => NONE
+  (* r is the source region for error position *)
+  fun check_expr r e =
+      case enode e of
+        Var _ =>
+          (case exiting_ref e of
+             NONE => ()
+           | SOME g => Feedback.errorStr
+                           (r, "Function " ^ g ^ noret ^
+                               ", is used other than in a direct call"))
+      | EFnCall(fn_e, args) => (check_expr r fn_e; List.app (check_expr r) args)
+      | BinOp(_, e1, e2) => (check_expr r e1; check_expr r e2)
+      | UnOp(_, e1) => check_expr r e1
+      | CondExp(e1, e2, e3) =>
+          (check_expr r e1; check_expr r e2; check_expr r e3)
+      | StructDot(e1, _) => check_expr r e1
+      | ArrayDeref(e1, e2) => (check_expr r e1; check_expr r e2)
+      | Deref e1 => check_expr r e1
+      | TypeCast(_, e1) => check_expr r e1
+      | Sizeof e1 => check_expr r e1
+      | CompLiteral(_, dis) => check_init r (InitList dis)
+      | MKBOOL e1 => check_expr r e1
+      | _ => ()
+  and check_init r i =
+      case i of
+        InitE e => check_expr r e
+      | InitList dis => let
+          fun check_des (DesignE e) = check_expr r e
+            | check_des (DesignFld _) = ()
+        in
+          List.app (fn (ds, i) => (List.app check_des ds; check_init r i)) dis
+        end
+
+  (* The parameter "nested" indicates we are in a loop or switch statement,
+     f is the function we are checking. *)
+  fun check_stmt (ctxt as (f, nested)) st = let
+    val r = Region.make {left = sleft st, right = sright st}
+    val exp = check_expr r
+    (* check a function call
+       - lvopt is the lvalue the result is assigned to
+       - fn_e is the function expression, usually directly a Var with function name
+       - args are the function arguments *)
+    fun check_call lvopt fn_e args = let
+      val _ = case exiting_ref fn_e of
+                NONE => exp fn_e
+              | SOME g =>
+                  (* a direct Var function name is fine, but we must not be
+                     inside a loop or switch body *)
+                  if nested then
+                    Feedback.errorStr
+                        (r, "Call to " ^ g ^ noret ^
+                            ", inside a loop or switch statement")
+                  else ()
+    in
+      Option.app exp lvopt; List.app exp args
+    end
+    fun check_return () =
+        if is_exiting f then
+          Feedback.errorStr (r, "return statement in function " ^ f ^ noret)
+        else ()
+  in
+    case snode st of
+      Assign(e1, e2) => (exp e1; exp e2)
+    | AssignFnCall(lvopt, fn_e, args) => check_call lvopt fn_e args
+    | EmbFnCall(lv, fn_e, args) => check_call (SOME lv) fn_e args
+    | Chaos e => exp e
+    | Block bis => List.app (check_blockitem ctxt) bis
+    | While(e, _, s) => (exp e; check_stmt (f, true) s)
+    | Trap(_, s) => check_stmt ctxt s
+    | Return eopt => (check_return (); Option.app exp eopt)
+    | ReturnFnCall(fn_e, args) => (check_return (); check_call NONE fn_e args)
+    | IfStmt(e, s1, s2) => (exp e; check_stmt ctxt s1; check_stmt ctxt s2)
+    | Switch(e, cases) => let
+        fun check_case (labels, bis) =
+            (List.app (Option.app exp) labels;
+             List.app (check_blockitem (f, true)) bis)
+      in
+        exp e; List.app check_case cases
+      end
+    | Spec(_, sts, _) => List.app (check_stmt ctxt) sts
+    | AsmStmt {asmblock = {mod1, mod2, ...}, ...} =>
+        List.app (fn (_, _, e) => exp e) (mod1 @ mod2)
+    | _ => ()
+  end
+  and check_blockitem ctxt bi =
+      case bi of
+        BI_Stmt st => check_stmt ctxt st
+      (* Nothing to check, complex initialisers are already turned into
+         statements at this point: *)
+      | BI_Decl _ => ()
+  fun check_extdecl d =
+      case d of
+        FnDefn((_, f), _, _, body) =>
+          List.app (check_blockitem (node f, false)) (node body)
+      | Decl d =>
+          (case node d of
+             VarDecl(_, _, _, SOME i, _) => check_init (Region.Wrap.region d) i
+           | _ => ())
+in
+  if Binaryset.isEmpty exiting then env
+  else
+    (List.app check_stub stubs;
+     List.app check_exiting (Binaryset.listItems exiting);
+     List.app check_caller (Symtab.keys defined);
+     List.app check_extdecl decls;
+     cse_fupdexiting_functions (K exiting) env)
+end
+
 fun process_decls cfg (p : program) = let
   fun recurse (ds, is) (env, edecs) =
       case edecs of
@@ -2251,9 +2581,9 @@ fun process_decls cfg (p : program) = let
         in
           recurse (List.revAppend(ds0,ds), List.revAppend(is0, is)) (env', es)
         end
-  val (i, env) = recurse ([], []) (emptycse cfg, p)
+  val ((decls, inits), env) = recurse ([], []) (emptycse cfg, p)
 in
-  (i, mvar_finalise (mvar_traverse env))
+  ((decls, inits), exit_analysis decls (mvar_finalise (mvar_traverse env)))
 end
 
 fun get_globals_rcd cse =

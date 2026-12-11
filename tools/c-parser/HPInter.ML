@@ -90,6 +90,7 @@ fun mk_fninfo thy csenv includeP decllist : fninfo list = let
                                   [(mgoal, [])])])]
         end
       | didnt_translate => []
+      | dont_return => []
       | gcc_attribs _ => []
       | relspec _ => [] (* fixme *)
   fun parse_specs fname fspecs =
@@ -189,7 +190,7 @@ fun mkSpecFunction thy gloc cse styargs (f : fninfo) = let
       val speclocalename = Binding.name_of speclocalename_b
         (* jump into an lthy corresponding to globloc to parse the tstr; this lthy
            is dropped and not used again *)
-      val lthy = Named_Target.init gloc thy
+      val lthy = Named_Target.init [] gloc thy
       val tm = Syntax.read_term lthy tstr
       val (vs, body) = strip_forall tm
       val PQopt =
@@ -255,9 +256,50 @@ fun mkSpecFunction thy gloc cse styargs (f : fninfo) = let
   val mod_spec = collect_t $ list_mk_pabs([s,t], relbody)
   val _ = Feedback.informStr(0, "modstr : " ^ typedterm mod_spec)
   val otherspecs = List.concat (map (parse_spec thy) (#spec f))
+  (* For DONT_TRANSLATE functions with MODIFIES annotation generate roughly the
+     body `extern_spec_body modifies_spec (extern_semantics fname args)` (but
+     written as a set of pairs). See CLanguage.thy for definition. *)
+  fun extern_body () = let
+    val glob_ty =
+        case state_ty of
+          Type(@{type_name "StateSpace.state.state_ext"}, [g, _]) => g
+        | _ => raise TYPE ("mkSpecFunction: state_ty has unexpected form",
+                           [state_ty], [])
+    val globals_t = Const(@{const_name "globals"}, state_ty --> glob_ty)
+    fun local_acc st (nm, ty, _) =
+        Const(Sign.intern_const thy
+                (NameGeneration.local_rcd_name ^ "." ^ HoarePackage.varname nm),
+              state_ty --> ty) $ st
+    val args_t = HOLogic.mk_tuple (map (local_acc s) (#inparams f))
+    val ret_t =
+        case #outparams f of
+          [] => HOLogic.unit
+        | [p] => local_acc t p
+        | _ => raise Fail ("mkSpecFunction: more than one return variable for "
+                           ^ fname)
+    val res_t = HOLogic.mk_prod (ret_t, globals_t $ t)
+    val sem_t =
+        Const(@{const_name "extern_semantics"},
+              HOLogic.stringT --> type_of args_t --> glob_ty -->
+              mk_set_type (type_of res_t))
+        $ HOLogic.mk_string fname $ args_t $ (globals_t $ s)
+    val ext_rel = collect_t $ list_mk_pabs([s,t], mk_IN(res_t, sem_t))
+    val mod_pred = list_mk_abs([s,t], relbody)
+  in
+    Const(@{const_name "extern_spec_body"},
+          type_of mod_pred --> type_of ext_rel --> mk_com_ty styargs)
+    $ mod_pred $ ext_rel
+  end
   val fbody =
-    if null otherspecs then
-      mk_Spec(styargs, mod_spec)
+    if ProgramAnalysis.is_exit_stub cse fname then
+      (* For DONT_RETURN add THROW to end the execution of the C program. We
+         check in program_analysis that no caller can catch this exception. We
+         also check that DONT_RETURN functions have no FNSPEC, so the combination
+         of DONT_RETURN and DONT_TRANSLATE is the only check needed for emitting
+         THROW. *)
+      list_mk_seq [extern_body (), mk_throw_t styargs]
+    else if null otherspecs then
+      extern_body ()
     else
       let
         val _ = appi (fn n => fn t => Feedback.informStr(0,
@@ -344,8 +386,8 @@ val globalsN = "_global_addresses"
 fun add_syntax (name,recp,inpars,outpars) thy = let
   open HoarePackage
   val name = suffix HoarePackage.proc_deco name
-  val pars = map (fn par => (In,varname par)) inpars@
-             map (fn par => (Out,varname par)) outpars
+  val pars = map (fn par => (In, varname par, NONE)) inpars@
+             map (fn par => (Out, varname par, NONE)) outpars
 
   val thy_decl =
       thy |> Context.theory_map (add_params Morphism.identity name pars)
@@ -397,7 +439,7 @@ let
           fninfo
   val name_specs = map (fn {fname,spec,...} => (fname,spec)) fninfo
   val thy = List.foldr (uncurry add_syntax) thy name_pars
-  val lthy = Named_Target.init globloc thy
+  val lthy = Named_Target.init [] globloc thy
   val name_body = compile_fninfos globloc cse styargs compfn lthy fninfo
   val _ = Feedback.informStr (0, "Translated all functions")
   val globs = extract_fixes globals_elems
@@ -409,9 +451,9 @@ let
       val _ = Feedback.informStr (0, "Adding body_def for " ^ Binding.name_of (#1 (#1 e)))
     in
       lthy
-      |> Local_Theory.open_target |> snd
+      |> Local_Theory.begin_nested |> snd
       |> Local_Theory.define e |> #2
-      |> Local_Theory.close_target
+      |> Local_Theory.end_nested
     end
   in
     List.foldl foldthis lthy elems
@@ -422,7 +464,7 @@ let
   (* set up _impl by defining \<Gamma> *)
   val thy =
       if List.exists (isSome o #body) fninfo then let
-          val lthy = Named_Target.init globloc thy
+          val lthy = Named_Target.init [] globloc thy
           fun get_body fni = let
             val nm = #fname fni
           in
@@ -455,7 +497,7 @@ let
         val speclocalename = Binding.name_of speclocalename_b
         (* jump into an lthy corresponding to globloc to parse the tstr; this lthy
            is dropped and not used again *)
-        val lthy = Named_Target.init globloc thy
+        val lthy = Named_Target.init [] globloc thy
         val t = Syntax.read_term lthy tstr
         val _ = Feedback.informStr (0, "Adding spec locale "^speclocalename^
                          (if speclocalename = "" then "" else " ")^
@@ -471,6 +513,7 @@ let
             Expression.add_locale
                 speclocalename_b
                 speclocalename_b
+                []
                 globloc_expr
                 [e']
                 thy
@@ -491,7 +534,7 @@ let
       List.foldl add_spec_locales (Symtab.empty, thy) name_specs
 
   val (globloc, ctxt) =
-      Expression.add_locale localename_b localename_b globloc_expr [] thy
+      Expression.add_locale localename_b localename_b [] globloc_expr [] thy
 
 in
   (globloc, Local_Theory.exit_global ctxt)

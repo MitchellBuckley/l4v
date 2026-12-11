@@ -8,41 +8,14 @@ theory Invocation_DP
 imports KHeap_DP RWHelper_DP
 begin
 
-crunch cdl_current_domain[wp]: update_available_range, generate_object_ids, update_thread,
-                               mark_tcb_intent_error, corrupt_ipc_buffer, insert_cap_sibling,
-                               insert_cap_child, move_cap, invoke_irq_control, invoke_irq_handler
-                                                    "\<lambda>s. P (cdl_current_domain s)"
-(wp: crunch_wps select_wp alternative_wp alternativeE_wp hoare_unless_wp simp: split_def corrupt_intents_def)
+crunch update_available_range, update_thread, mark_tcb_intent_error, corrupt_ipc_buffer,
+       insert_cap_sibling, insert_cap_child, move_cap, invoke_irq_control
+  for cdl_current_domain[wp]: "\<lambda>s. P (cdl_current_domain s)"
+  (wp: crunch_wps simp: split_def corrupt_intents_def)
 
-crunch cdl_irq_node [wp]:  corrupt_ipc_buffer "\<lambda>s. P (cdl_irq_node s)"
-(wp: crunch_wps select_wp simp: corrupt_intents_def)
-crunch cdl_irq_node [wp]:  mark_tcb_intent_error "\<lambda>s. P (cdl_irq_node s)"
-(wp: crunch_wps)
-
-lemma all_scheduable_tcbs_corrupt[simp]:
-  "all_scheduable_tcbs (cdl_objects (corrupt_intents xa x s)) = all_scheduable_tcbs (cdl_objects s)"
-  apply (simp add:all_scheduable_tcbs_def object_at_heap_def)
-  apply (intro set_eqI iffI)
-   apply (clarsimp simp:corrupt_intents_def tcb_scheduable_def
-     split:option.splits cdl_object.splits if_splits)
-  apply (clarsimp simp:corrupt_intents_def
-    map_add_def tcb_scheduable_def)
-  done
-
-lemma single_scheduable_tcb:
-  "all_scheduable_tcbs (cdl_objects s) = {cur_thread}
-  \<Longrightarrow> \<exists>tcb. cdl_objects s cur_thread = Some tcb \<and> (
-    (object_slots tcb) tcb_pending_op_slot = Some RunningCap
-    \<or> (object_slots tcb) tcb_pending_op_slot = Some RestartCap)"
-  by (fastforce simp: all_scheduable_tcbs_def slots_of_def
-                      tcb_scheduable_def object_slots_def opt_cap_def
-                      object_at_heap_def
-               dest!: singleton_eqD)
-
-(*FIXME: dup *)
-lemma intent_reset_projection[simp]:
-  "intent_reset (intent_reset a) = intent_reset a"
-  by (simp add:intent_reset_def split:cdl_object.splits)
+crunch corrupt_ipc_buffer, mark_tcb_intent_error
+  for cdl_irq_node[wp]: "\<lambda>s. P (cdl_irq_node s)"
+  (wp: crunch_wps simp: corrupt_intents_def)
 
 lemma asid_reset_intent_reset_switch:
   "asid_reset (intent_reset x) = intent_reset (asid_reset x)"
@@ -124,7 +97,7 @@ lemma corrupt_tcb_intent_sep_helper[wp]:
   \<lbrace>\<lambda>rv s. A (object_at (\<lambda>obj. P (object_clean obj)) ptr s)\<rbrace>"
    apply (simp add:corrupt_tcb_intent_def update_thread_def
      set_object_def)
-   apply (wp select_wp | wpc | simp add:set_object_def)+
+   apply (wp | wpc | simp add:set_object_def)+
    apply (clarsimp simp:object_at_def)
    apply (simp add:object_clean_def intent_reset_def
      object_slots_def asid_reset_def update_slots_def)
@@ -141,14 +114,15 @@ lemma corrupt_frame_sep_helper[wp]:
   "\<lbrace>\<lambda>s. A (object_at (\<lambda>obj. P (object_clean obj)) ptr s)\<rbrace>
   corrupt_frame a \<lbrace>\<lambda>rv s. A (object_at (\<lambda>obj. P (object_clean obj)) ptr s)\<rbrace>"
   apply (simp add:corrupt_frame_def)
-  apply (wp select_wp)
+  apply wp
   apply (clarsimp simp:corrupt_intents_def object_at_def
     map_add_def split:option.splits cdl_object.splits)
   apply (simp add:object_clean_def intent_reset_def
      object_slots_def asid_reset_def update_slots_def)
   done
 
-crunch inv [wp]:  get_ipc_buffer "P"
+crunch  get_ipc_buffer
+  for inv[wp]: "P"
 (wp: crunch_wps)
 
 lemma corrupt_ipc_buffer_sep_inv[wp]:
@@ -157,7 +131,7 @@ lemma corrupt_ipc_buffer_sep_inv[wp]:
    \<lbrace>\<lambda>rv s. < P > s\<rbrace>"
   apply (rule sep_nonimpact_valid_lift)
    apply (simp add:corrupt_ipc_buffer_def)
-   apply (wp select_wp hoare_drop_imps | wpc | simp)+
+   apply (wp hoare_drop_imps | wpc | simp)+
   done
 
 lemma update_thread_intent_update:
@@ -184,15 +158,6 @@ lemma liftE_wp_no_exception:
   apply simp
   done
 
-lemma handle_event_no_exception:
-  "\<lbrace>P\<rbrace> handle_event  (SyscallEvent SysCall) \<lbrace>\<lambda>r. Q\<rbrace>,\<lbrace>\<lambda>r s. False\<rbrace>
-   \<Longrightarrow> \<lbrace>P\<rbrace> handle_event (SyscallEvent SysCall) <handle> handler \<lbrace>\<lambda>r. Q\<rbrace>"
-  apply (rule validE_cases_valid)
-  including no_pre apply (wp)
-   apply (rule hoare_FalseE)
-  apply simp
-  done
-
 lemma syscall_valid_helper:
   "\<lbrakk> \<And>x xa. \<lbrace>Qa x xa\<rbrace> perform_syscall_fn xa \<lbrace>Q\<rbrace>, \<lbrace>\<lambda>r. Inv\<rbrace>;
      \<And>r. \<lbrace>Qi r\<rbrace>arg_decode_fn r \<lbrace>Qa r\<rbrace>,\<lbrace>\<lambda>r s. False\<rbrace>;
@@ -202,7 +167,7 @@ lemma syscall_valid_helper:
     arg_decode_fn arg_error_handler_fn
     perform_syscall_fn
    \<lbrace>Q\<rbrace>,\<lbrace>\<lambda>r. Inv\<rbrace>"
-  apply (simp add:syscall_def del:split_paired_all)
+  apply (simp add:syscall_def)
   apply (rule hoare_vcg_handle_elseE)
     apply simp
    apply simp
@@ -230,80 +195,65 @@ lemma no_exception_conj':
   apply (auto split:sum.splits)
   done
 
-crunch inv[wp]: decode_untyped_invocation P
-  (wp:crunch_wps alternativeE_wp mapME_x_inv_wp
-    unlessE_wp simp:crunch_simps throw_on_none_def)
+crunch decode_untyped_invocation
+  for inv[wp]: P
+  (wp: crunch_wps mapME_x_inv_wp unlessE_wp simp: crunch_simps throw_on_none_def)
 
-crunch inv[wp]: decode_irq_handler_invocation P
-  (wp:crunch_wps alternativeE_wp
-    simp:liftE_bindE throw_on_none_def)
+crunch decode_irq_handler_invocation
+  for inv[wp]: P
+  (wp: crunch_wps simp: liftE_bindE throw_on_none_def)
 
-crunch inv[wp]: decode_tcb_invocation P
-  (wp:crunch_wps alternativeE_wp
-    simp:liftE_bindE throw_on_none_def)
+crunch decode_tcb_invocation
+  for inv[wp]: P
+  (wp: crunch_wps simp: liftE_bindE throw_on_none_def)
 
-crunch inv[wp]: decode_domain_invocation P
-  (wp:crunch_wps alternativeE_wp
-    simp:liftE_bindE throw_on_none_def)
+crunch decode_domain_invocation
+  for inv[wp]: P
+  (wp:crunch_wps simp: liftE_bindE throw_on_none_def)
 
-crunch inv[wp]: decode_irq_control_invocation P
-  (wp:crunch_wps alternativeE_wp select_wp
-    simp:liftE_bindE throw_on_none_def)
+crunch decode_irq_control_invocation
+  for inv[wp]: P
+  (wp: crunch_wps simp: liftE_bindE throw_on_none_def)
 
-crunch inv[wp]: decode_asid_control_invocation P
-  (wp:crunch_wps alternativeE_wp select_wp ignore:returnOk
-    simp:liftE_bindE throw_on_none_def)
+crunch decode_asid_control_invocation
+  for inv[wp]: P
+  (wp: crunch_wps ignore: returnOk simp: liftE_bindE throw_on_none_def)
 
-crunch inv[wp]: lookup_cap_and_slot P
+crunch lookup_cap_and_slot
+  for inv[wp]: P
   (wp:crunch_wps resolve_address_bits_wp)
 
-crunch inv[wp]: decode_page_invocation P
-  (wp:crunch_wps alternativeE_wp select_wp resolve_address_bits_wp
-    simp:throw_on_none_def)
+crunch decode_page_invocation
+  for inv[wp]: P
+  (wp: crunch_wps resolve_address_bits_wp simp: throw_on_none_def)
 
 lemma decode_page_table_invocation_inv[wp]:
   "\<lbrace>P\<rbrace> decode_page_table_invocation a b c d \<lbrace>\<lambda>_. P\<rbrace>"
   apply (simp add:decode_page_table_invocation_def)
   apply (rule hoare_pre)
-   apply (wpc|wp alternativeE_wp select_wp |simp add:throw_on_none_def)+
-  done
-
-lemma decode_page_directory_invocation_inv[wp]:
-  "\<lbrace>P\<rbrace> decode_page_directory_invocation a b c d \<lbrace>\<lambda>_. P\<rbrace>"
-  apply (simp add:decode_page_directory_invocation_def)
-  apply (rule hoare_pre)
-   apply (wpc|wp alternativeE_wp select_wp |simp add:throw_on_none_def)+
+   apply (wpc|wp |simp add:throw_on_none_def)+
   done
 
 lemma decode_asid_pool_invocation_inv[wp]:
   "\<lbrace>P\<rbrace> decode_asid_pool_invocation a b c d \<lbrace>\<lambda>_. P\<rbrace>"
   apply (simp add:decode_asid_pool_invocation_def)
   apply (rule hoare_pre)
-   apply (wpc|wp alternativeE_wp select_wp |simp add:throw_on_none_def)+
+   apply (wpc|wp |simp add:throw_on_none_def)+
   done
+
+crunch decode_vcpu_invocation, gen_decode_page_invocation, gen_decode_page_table_invocation
+  for inv[wp]: P
+  (simp: throw_on_none_def crunch_simps)
 
 lemma decode_invocation_inv[wp]:
-  "\<lbrace>P\<rbrace> decode_invocation a b c d\<lbrace>\<lambda>_. P\<rbrace>, -"
-  apply (simp add:decode_invocation_def)
-  apply (case_tac a,simp_all)
-  apply (rule hoare_pre, (wp | simp add:throw_opt_def | wpc | intro conjI impI)+)+
-  done
+  "\<lbrace>P\<rbrace> decode_invocation intent b c d \<lbrace>\<lambda>_. P\<rbrace>, -"
+  unfolding decode_invocation_def
+  by (cases intent; clarsimp;
+      (wpsimp simp: throw_opt_def | rule conjI)+)
 
-crunch inv[wp]: lookup_extra_caps P
+crunch lookup_extra_caps
+  for inv[wp]: P
   (wp:crunch_wps mapME_wp' resolve_address_bits_wp ignore: mapME)
-
-lemma nonep_invocation_simps:
-  "nonep_invocation (InvokeUntyped a) = True"
-  by (simp add:nonep_invocation_def)
-
-lemma decode_invocation_nonep:
-  "\<lbrace>\<lambda>s. \<not> ep_related_cap cap \<rbrace>
-   decode_invocation cap cap_ref extra_caps intent
-   \<lbrace>\<lambda>rv s. nonep_invocation rv\<rbrace>, -"
-  apply (simp add: decode_invocation_def)
-  apply (wpsimp simp: o_def nonep_invocation_def simp_del: hoare_True_E_R)
-  apply (auto simp: ep_related_cap_def)
-  done
 
 lemma ep_related_cap_reset_simp[simp]:
   "ep_related_cap (reset_cap_asid x) = ep_related_cap x"
@@ -325,8 +275,8 @@ lemma wp_no_exception_seq_r:
       and validE_f: "\<lbrace>P\<rbrace>f\<lbrace>\<lambda>r. P' r\<rbrace>,\<lbrace>\<lambda>r. Inv\<rbrace>"
   shows "\<lbrace>P\<rbrace> f >>=E g \<lbrace>Q\<rbrace>,\<lbrace>\<lambda>r. Inv\<rbrace>"
   apply (rule hoare_pre)
-  apply (rule hoare_vcg_seqE)
-    apply (rule hoare_post_impErr[OF validE_g])
+  apply (rule bindE_wp)
+    apply (rule hoare_strengthen_postE[OF validE_g])
      apply simp
     apply simp
    apply (wp validE_f)
@@ -371,7 +321,7 @@ lemma handle_event_syscall_no_decode_exception:
       apply (rule liftE_wp_split_r)+
        apply (rule wp_no_exception_seq_r)
         apply (rule liftE_wp_no_exception)
-         apply (rule hoare_whenE_wp)
+         apply (rule whenE_wp)
          apply simp
          apply wp
            apply (rule_tac P = "y = cur_thread" in hoare_gen_asm)
@@ -403,7 +353,7 @@ lemma handle_event_syscall_no_decode_exception:
      apply (rule_tac P = " y = cur_thread \<and>
        cdl_intent_extras (cdl_tcb_intent ya) = intent_extra" in hoare_gen_asmEx)
      apply simp
-     apply (rule hoare_post_impErr[OF no_exception_conj])
+     apply (rule hoare_strengthen_postE[OF no_exception_conj])
         apply (rule_tac r = yb in lookup_extra_caps_exec)
        prefer 2
        apply (elim conjE)
@@ -413,7 +363,7 @@ lemma handle_event_syscall_no_decode_exception:
     apply (rule_tac P = "(cdl_intent_cap (cdl_tcb_intent ya)) = intent_cptr
        \<and> y = cur_thread"
        in hoare_gen_asmEx)
-    apply (rule hoare_post_impErr[OF no_exception_conj])
+    apply (rule hoare_strengthen_postE[OF no_exception_conj])
        apply simp
        apply (rule lookup_cap_and_slot_exec)
       prefer 2
@@ -426,17 +376,17 @@ lemma handle_event_syscall_no_decode_exception:
    apply (clarsimp simp:object_at_def)
   done
 
-crunch cdl_current_thread [wp]:  delete_cap_simple "\<lambda>s. P (cdl_current_thread s)"
-(wp:crunch_wps select_wp  simp:split_def unless_def)
+crunch  mark_tcb_intent_error
+  for cdl_current_thread[wp]: "\<lambda>s. P (cdl_current_thread s)"
+  (wp: crunch_wps simp: split_def unless_def)
 
-crunch cdl_current_thread [wp]:  mark_tcb_intent_error "\<lambda>s. P (cdl_current_thread s)"
-(wp:crunch_wps select_wp  simp:split_def unless_def)
+crunch  corrupt_ipc_buffer
+  for cdl_current_thread[wp]: "\<lambda>s. P (cdl_current_thread s)"
+  (wp: crunch_wps simp: split_def unless_def corrupt_frame_def corrupt_intents_def)
 
-crunch cdl_current_thread [wp]:  corrupt_ipc_buffer "\<lambda>s. P (cdl_current_thread s)"
-(wp:crunch_wps select_wp simp:split_def unless_def corrupt_frame_def corrupt_intents_def)
-
-crunch cdl_current_thread [wp]:  invoke_irq_control, invoke_irq_handler "\<lambda>s. P (cdl_current_thread s)"
-(wp:alternative_wp)
+crunch invoke_irq_control, insert_cap_sibling, insert_cap_child
+  for cdl_current_thread[wp]: "\<lambda>s. P (cdl_current_thread s)"
+  (wp: crunch_wps simp: split_def unless_def)
 
 
 lemma corrupt_tcb_intent_all_active_tcbs[wp]:
@@ -455,9 +405,6 @@ lemma corrupt_ipc_buffer_active_tcbs[wp]:
   apply wp
   done
 
-crunch cdl_current_thread [wp]:  update_thread "\<lambda>s. P (cdl_current_thread s)"
-(wp: crunch_wps)
-
 lemma update_thread_wp:
   "\<lbrace>tcb_at' (\<lambda>tcb. P (f tcb)) thread\<rbrace> update_thread thread f
   \<lbrace>\<lambda>rv. tcb_at' P thread \<rbrace>"
@@ -467,52 +414,17 @@ lemma update_thread_wp:
   apply (clarsimp simp:object_at_def)
   done
 
-crunch inv[wp]: thread_has_error P
+crunch thread_has_error
+  for inv[wp]: P
 
-crunch inv[wp]: has_restart_cap P
+crunch has_restart_cap
+  for inv[wp]: P
 
-definition
-  "no_pending s \<equiv> \<forall>oid cap.
-     opt_cap (oid,tcb_pending_op_slot) s = Some cap \<longrightarrow> \<not> is_pending_cap cap"
-
-lemma send_signal_no_pending:
+lemma handle_pending_interrupts_no_pending:
   "\<lbrace>P and no_pending\<rbrace>
-     send_signal thread
-  \<lbrace>\<lambda>r. P\<rbrace>"
-  apply (simp add: send_signal_def send_signal_bound_def)
-  apply (rule hoare_pre)
-  apply (wp alternative_wp | wpc)+
-     apply (rule hoare_pre_cont)
-    apply (rule_tac P = "waiters = {}" in hoare_gen_asm)
-    apply (clarsimp simp: option_select_def)
-    apply wp+
-      apply (rule hoare_pre_cont)
-     apply wp+
-  apply (clarsimp simp: get_waiting_ntfn_recv_threads_def get_waiting_sync_bound_ntfn_threads_def
-                        no_pending_def opt_cap_def)
-  apply (intro allI impI conjI)
-   apply (drule_tac x = x in spec)
-   apply (clarsimp simp: slots_of_def object_slots_def is_pending_cap_def)
-  apply (drule_tac x = x in spec)
-  apply (clarsimp simp: slots_of_def object_slots_def is_pending_cap_def)
-  done
-
-crunch invs[wp]: get_active_irq P
-  (wp: crunch_wps alternative_wp select_wp)
-
-lemma handle_pending_interrupts_no_ntf_cap:
-  "\<lbrace>P and no_pending\<rbrace>
-     handle_pending_interrupts
-  \<lbrace>\<lambda>r. P\<rbrace>"
-  apply (simp add: handle_pending_interrupts_def)
-  apply (rule hoare_pre)
-   apply (wp send_signal_no_pending
-           | wpc
-           | simp add: option_select_def handle_interrupt_def
-             split del: if_splits)+
-   apply (wp alternative_wp select_wp hoare_drop_imps hoare_vcg_all_lift)
-  apply simp
-  done
+   handle_pending_interrupts
+   \<lbrace>\<lambda>_. P\<rbrace>"
+  by (wpsimp simp: handle_pending_interrupts_def)
 
 lemma call_kernel_with_intent_no_fault_helper:
   assumes unify: "cdl_intent_op intent = Some intent_op \<and>
@@ -560,86 +472,59 @@ lemma call_kernel_with_intent_no_fault_helper:
   using unify
   apply (simp add:call_kernel_with_intent_def)
   apply wp
+        apply (rule_tac P = "thread_ptr = root_tcb_id" in hoare_gen_asm)
+        apply (simp add:call_kernel_loop_def)
+        apply (rule_tac Q'="\<lambda>r s. cdl_current_thread s = Some root_tcb_id
+                               \<and> cdl_current_domain s = minBound \<longrightarrow> Q s
+               " in hoare_strengthen_post[rotated])
+         apply fastforce
+        apply clarsimp
+        apply wp
+           apply (rule hoare_vcg_imp_lift)
+            apply (wpc|wp hoare_vcg_imp_lift|simp cong: if_cong)+
+            apply (rule hoare_pre_cont)
+           apply (wp has_restart_cap_sep_wp[where cap = RunningCap])[1]
+          apply wp
+         apply (rule_tac Q'="\<lambda>r s. cdl_current_thread s = Some root_tcb_id
+                              \<and> cdl_current_domain s = minBound \<longrightarrow> (Q s
+                              \<and>  <(root_tcb_id, tcb_pending_op_slot) \<mapsto>c RunningCap \<and>* (\<lambda>s. True)> s)"
+                in hoare_strengthen_post)
+          apply (rule schedule_no_choice_wp)
+         apply fastforce
+        apply (rule whileLoop_wp[where
+                I = "\<lambda>rv s. case rv of Inl _ \<Rightarrow> (tcb_at'
+                     (\<lambda>tcb. cdl_intent_op (cdl_tcb_intent tcb) = Some intent_op \<and>
+                            cdl_intent_cap (cdl_tcb_intent tcb) = cdl_intent_cap intent \<and>
+                            cdl_intent_extras (cdl_tcb_intent tcb) = cdl_intent_extras intent)
+                            root_tcb_id s
+                     \<and> cdl_current_thread s = Some root_tcb_id
+                     \<and> cdl_current_domain s = minBound \<and> Pd2 s)
+                | Inr rv \<Rightarrow> Q (Inr rv) s" and Q=Q for Q, rotated])
+         apply (case_tac r, simp_all)[1]
+        apply (simp add: validE_def[symmetric])
+        apply (wp handle_pending_interrupts_no_pending)
+         apply (rule handle_event_syscall_no_decode_exception
+                   [where cur_thread = root_tcb_id
+                      and intent_op = intent_op
+                      and intent_cptr = intent_cptr
+                      and intent_extra = intent_extra])
+                 apply (wp set_cap_wp set_cap_hold delete_cap_simple_wp[where cap = RestartCap])[1]
+                apply (rule decode_invocation_no_exception)
+               apply (rule lookup_extra_caps_exec)
+              apply (rule lookup_cap_and_slot_exec)
+             apply (rule non_ep_cap)
+            apply ((wp corrupt_ipc_buffer_sep_inv corrupt_ipc_buffer_active_tcbs
+                 mark_tcb_intent_error_hold corrupt_ipc_buffer_hold | simp)+)[2]
+          apply (rule hoare_strengthen_postE[OF perform_invocation_hold])
+           apply (fastforce simp:sep_state_projection_def sep_any_def
+             sep_map_c_def sep_conj_def)
+          apply simp
+         apply (wp set_restart_cap_hold)
+        apply (clarsimp split: sum.split_asm)
        apply (rule_tac P = "thread_ptr = root_tcb_id" in hoare_gen_asm)
-       apply (simp add:call_kernel_loop_def)
-       apply (rule_tac Q = "\<lambda>r s. cdl_current_thread s = Some root_tcb_id
-                              \<and> cdl_current_domain s = minBound \<longrightarrow> Q s
-              " in hoare_strengthen_post[rotated])
-        apply fastforce
-       apply clarsimp
-       apply wp
-          apply (rule hoare_vcg_imp_lift)
-           apply (wpc|wp hoare_vcg_imp_lift|simp cong: if_cong)+
-           apply (rule hoare_pre_cont)
-          apply (wp has_restart_cap_sep_wp[where cap = RunningCap])[1]
-         apply wp
-        apply (rule_tac Q = "\<lambda>r s. cdl_current_thread s = Some root_tcb_id
-                             \<and> cdl_current_domain s = minBound \<longrightarrow> (Q s
-                             \<and>  <(root_tcb_id, tcb_pending_op_slot) \<mapsto>c RunningCap \<and>* (\<lambda>s. True)> s)"
-               in hoare_strengthen_post)
-         apply (rule schedule_no_choice_wp)
-        apply fastforce
-       apply (rule whileLoop_wp[where
-               I = "\<lambda>rv s. case rv of Inl _ \<Rightarrow> (tcb_at'
-                    (\<lambda>tcb. cdl_intent_op (cdl_tcb_intent tcb) = Some intent_op \<and>
-                           cdl_intent_cap (cdl_tcb_intent tcb) = cdl_intent_cap intent \<and>
-                           cdl_intent_extras (cdl_tcb_intent tcb) = cdl_intent_extras intent)
-                           root_tcb_id s
-                    \<and> cdl_current_thread s = Some root_tcb_id
-                    \<and> cdl_current_domain s = minBound \<and> Pd2 s)
-               | Inr rv \<Rightarrow> Q (Inr rv) s" and Q=Q for Q, rotated])
-        apply (case_tac r, simp_all add: isLeft_def)[1]
-       apply (simp add: validE_def[symmetric])
-       apply (rule hoare_pre, wp)
-         apply (simp add: validE_def, (wp | simp add: validE_def[symmetric])+)
-         apply (wp handle_pending_interrupts_no_ntf_cap)
-        apply (rule handle_event_syscall_no_decode_exception
-                  [where cur_thread = root_tcb_id
-                     and intent_op = intent_op
-                     and intent_cptr = intent_cptr
-                     and intent_extra = intent_extra])
-                apply (wp set_cap_wp set_cap_all_scheduable_tcbs
-                        set_cap_hold delete_cap_simple_wp[where cap = RestartCap])[1]
-               apply (rule decode_invocation_no_exception)
-              apply (rule lookup_extra_caps_exec)
-             apply (rule lookup_cap_and_slot_exec)
-            apply (rule non_ep_cap)
-           apply ((wp corrupt_ipc_buffer_sep_inv corrupt_ipc_buffer_active_tcbs
-                mark_tcb_intent_error_hold corrupt_ipc_buffer_hold | simp)+)[2]
-         apply (rule hoare_post_impErr[OF perform_invocation_hold])
-          apply (fastforce simp:sep_state_projection_def sep_any_def
-            sep_map_c_def sep_conj_def)
-         apply simp
-        apply (wp set_restart_cap_hold)
-       apply (clarsimp simp: isLeft_def)
-       apply (rule_tac P = "thread_ptr = root_tcb_id" in hoare_gen_asm)
-   apply simp
-   apply (wp upd_thread update_thread_wp)+
+       apply simp
+       apply (wp upd_thread update_thread_wp)+
   apply auto
-  done
-
-
-lemma invoke_cnode_insert_cap:
-  "\<lbrace>\<lambda>s. < dest_slot \<mapsto>c - \<and>* R> s \<and> \<not> is_untyped_cap cap'  \<rbrace>
-  invoke_cnode (InsertCall cap' src_slot dest_slot)
-  \<lbrace>\<lambda>rv s. <dest_slot \<mapsto>c cap' \<and>* R> s\<rbrace>,\<lbrace>\<lambda>r s. Q\<rbrace>"
-  apply (simp add:validE_def)
-  apply (rule hoare_name_pre_state)
-  apply (clarsimp simp:invoke_cnode_def liftE_bindE validE_def[symmetric])
-  apply (rule alternative_valid)
-   apply (rule hoare_pre)
-    apply (rule insert_cap_sibling_wp)
-   apply simp
-  apply (rule hoare_pre)
-   apply (rule insert_cap_child_wp)
-  apply simp
-  done
-
-lemma invoke_cnode_move_wp:
-  "\<lbrace><dest \<mapsto>c - \<and>* src \<mapsto>c cap \<and>* R>\<rbrace> invoke_cnode (MoveCall cap' src dest)
-  \<lbrace>\<lambda>_. <dest \<mapsto>c cap' \<and>* src \<mapsto>c NullCap \<and>* R>\<rbrace>"
-  apply (simp add:invoke_cnode_def)
-  apply (wp move_cap_wp)
   done
 
 lemma decode_invocation_simps:
@@ -672,41 +557,25 @@ lemma cnode_cap_non_ep_related:
   "is_cnode_cap cap \<Longrightarrow> \<not> ep_related_cap cap"
   by (clarsimp simp: cap_type_def ep_related_cap_def split:cdl_cap.splits)
 
-lemma update_thread_cnode_at:
-  "\<lbrace>object_at(\<lambda>x. x = CNode cnode) ptr\<rbrace>
-  update_thread cur_thread content
-  \<lbrace>\<lambda>rv. object_at (\<lambda>x. x = CNode cnode) ptr \<rbrace>"
-  apply (simp add:update_thread_def get_thread_def set_object_def)
-  apply (wp|wpc|simp add: object_at_def set_object_def)+
-  apply auto
-  done
-
 lemma cdl_cur_thread_detype:
   "cdl_current_thread (detype m s) = cdl_current_thread s"
   by (simp add:detype_def)
 
-crunch cdl_current_thread[wp]: reset_untyped_cap "\<lambda>s. P (cdl_current_thread s)"
-  (wp: select_wp alternativeE_wp mapME_x_inv_wp hoare_whenE_wp
-    simp: cdl_cur_thread_detype crunch_simps)
+crunch reset_untyped_cap
+  for cdl_current_thread[wp]: "\<lambda>s. P (cdl_current_thread s)"
+  (wp: mapME_x_inv_wp whenE_wp simp: cdl_cur_thread_detype crunch_simps)
 
 lemmas helper = valid_validE_E[OF reset_untyped_cap_cdl_current_thread]
 
-crunch cdl_current_thread[wp]: invoke_untyped "\<lambda>s. P (cdl_current_thread s)"
-(wp:select_wp mapM_x_wp' crunch_wps hoare_unless_wp alternativeE_wp
-    helper
-  simp:cdl_cur_thread_detype crunch_simps)
+crunch invoke_untyped
+  for cdl_current_thread[wp]: "\<lambda>s. P (cdl_current_thread s)"
+  (wp: mapM_x_wp' crunch_wps unless_wp helper
+       simp:cdl_cur_thread_detype crunch_simps)
 
-crunch cdl_current_thread[wp]: insert_cap_sibling "\<lambda>s. P (cdl_current_thread s)"
-(wp:select_wp mapM_x_wp' crunch_wps hoare_unless_wp
-  simp: crunch_simps)
-
-crunch cdl_current_thread[wp]: insert_cap_child "\<lambda>s. P (cdl_current_thread s)"
-(wp:select_wp mapM_x_wp' crunch_wps hoare_unless_wp
-  simp:crunch_simps)
-
-crunch cdl_current_thread[wp]: move_cap "\<lambda>s. P (cdl_current_thread s)"
-(wp:select_wp mapM_x_wp' crunch_wps hoare_unless_wp
-  simp:crunch_simps)
+crunch move_cap
+  for cdl_current_thread[wp]: "\<lambda>s. P (cdl_current_thread s)"
+  (wp: mapM_x_wp' crunch_wps unless_wp
+   simp:crunch_simps)
 
 lemma cnode_insert_cap_cdl_current_thread:
   "\<lbrace>\<lambda>s. P (cdl_current_thread s)  \<rbrace>
@@ -716,7 +585,7 @@ lemma cnode_insert_cap_cdl_current_thread:
   apply (clarsimp simp:
     invoke_cnode_def liftE_bindE validE_def[symmetric])
   apply (rule hoare_pre)
-  apply (wp alternative_valid | simp | wpc)+
+  apply (wp | simp | wpc)+
   done
 
 lemma cnode_move_cap_cdl_current_thread:
@@ -727,7 +596,7 @@ lemma cnode_move_cap_cdl_current_thread:
   apply (clarsimp simp:
     invoke_cnode_def liftE_bindE validE_def[symmetric])
   apply (rule hoare_pre)
-  apply (wp alternative_valid | simp | wpc)+
+  apply (wp | simp | wpc)+
   done
 
 lemma sep_any_imp_c'_conj:
@@ -746,41 +615,11 @@ lemma reset_cap_asid_cnode_cap_cong:
        simp_all add: cap_type_def reset_cap_asid_def
               split: cdl_cap.splits)
 
-lemma is_exclusive_cap_update_cap[simp]:
-  "safe_for_derive (update_cap_data_det data cap) = safe_for_derive cap"
-  by (case_tac cap,
-      simp_all add: update_cap_data_det_def update_cap_badge_def
-                    safe_for_derive_def badge_update_def guard_update_def)
-
 lemma cnode_cap_reset_asid:
   "is_cnode_cap cap \<Longrightarrow> (reset_cap_asid cap) = cap"
   by (unfold cap_type_def,
       simp add: reset_cap_asid_def
          split: cdl_cap.splits cdl_object_type.splits)
-
-lemma is_cnode_cap_guard_equal:
-  "is_cnode_cap x \<Longrightarrow> guard_equal (reset_cap_asid x) = guard_equal x"
-  apply (rule ext)+
-  by (unfold cap_type_def, simp add:guard_equal_def  Let_def cap_guard_size_def
-    reset_cap_asid_def split:cdl_cap.splits)
-
-lemma valid_src_cap_has_type[simp]:
-  "cap_type cap = Some type
-  \<Longrightarrow> valid_src_cap (default_cap type ids (cnode_cap_size cap) dev)
-  = valid_src_cap cap"
-  apply (rule ext)
-  apply (clarsimp simp: default_cap_def valid_src_cap_def
-                        is_cnode_cap_simps
-                  split: cdl_cap.splits cdl_object_type.splits)
-  apply (clarsimp simp: cap_type_def cnode_cap_size_def)
-  done
-
-lemma exclusive_cap_has_type[simp]:
-  "cap_type cap = Some type
-  \<Longrightarrow> safe_for_derive (default_cap type ids sz dev) = safe_for_derive cap"
-  by (fastforce simp: default_cap_def
-                      cap_type_def safe_for_derive_def
-               split: cdl_cap.splits)
 
 lemma is_untyped_cap_derived[simp]:
   "is_untyped_cap (derived_cap cap) = (is_untyped_cap cap)"
@@ -803,11 +642,6 @@ lemma cap_type_update_cap_data_det [simp]:
   by (auto simp: update_cap_data_det_def
           split: cdl_cap.splits)
 
-lemma safe_for_derive_not_untyped:
-  "safe_for_derive cap \<Longrightarrow> \<not> is_untyped_cap cap"
-  by (clarsimp simp: safe_for_derive_def cap_type_def
-              split: cdl_cap.splits)
-
 (* These lemmas are not cong rules,
    but were declared as such and sometimes work as cong rules.
    This should get deleted, eventually.
@@ -815,7 +649,7 @@ lemma safe_for_derive_not_untyped:
 lemmas cap_type_bad_cong =
  cap_object_reset_cap_asid reset_cap_asid_cap_type
  reset_cap_asid_ep_related_cap cap_rights_reset_cap_asid
- valid_src_cap_asid_cong cap_has_type_asid_cong
+ valid_src_cap_asid_cong
  reset_cap_asid_cnode_cap_cong
 
 
@@ -855,7 +689,7 @@ lemma syscall_valid_helper_allow_error:
     perform_syscall_fn
    \<lbrace>\<lambda>r s. (\<not> tcb_has_error thread_ptr s \<longrightarrow> Q s)
        \<and>  (tcb_has_error thread_ptr s \<longrightarrow> P s)\<rbrace>,\<lbrace>\<lambda>r. Inv\<rbrace>"
-  apply (simp add:syscall_def del:split_paired_all)
+  apply (simp add:syscall_def)
   apply (rule hoare_vcg_handle_elseE)
     apply (erule hoare_pre)
     apply simp
@@ -866,7 +700,7 @@ lemma syscall_valid_helper_allow_error:
     apply (wp mark_tcb_intent_error_no_error)
     apply (rule hoare_drop_imp,simp)
    apply simp
-  apply (rule hoare_post_impErr)
+  apply (rule hoare_strengthen_postE)
     apply fastforce
    apply simp
   apply simp
@@ -878,12 +712,11 @@ lemma tcb_has_error_set_cap:
   \<lbrace>\<lambda>ya s. P (tcb_has_error p s)\<rbrace>"
   apply (rule hoare_name_pre_state)
   apply clarsimp
-  apply (rule_tac Q = "\<lambda>r s'. tcb_has_error p s' = tcb_has_error p s" in
-    hoare_strengthen_post)
+  apply (rule_tac Q'="\<lambda>r s'. tcb_has_error p s' = tcb_has_error p s" in hoare_strengthen_post)
   apply (simp add:set_cap_def
     gets_the_def set_object_def
     split_def)
-  apply (wp select_wp|wpc|simp)+
+  apply (wp|wpc|simp)+
   apply (clarsimp simp:tcb_has_error_def
     object_at_def,simp split:cdl_object.split_asm)
   apply (intro conjI impI)
@@ -942,7 +775,7 @@ lemma handle_event_syscall_allow_error:
       apply (rule liftE_wp_split_r)+
        apply (rule wp_no_exception_seq_r)
         apply (rule liftE_wp_no_exception)
-         apply (rule hoare_whenE_wp)
+         apply (rule whenE_wp)
          apply (simp)
          apply wp
            apply (rule_tac P = "y = cur_thread" in hoare_gen_asm)
@@ -975,7 +808,7 @@ lemma handle_event_syscall_allow_error:
      apply (rule_tac P = "
        cdl_intent_extras (cdl_tcb_intent ya) = intent_extra" in hoare_gen_asmEx)
      apply simp
-     apply (rule hoare_post_impErr[OF no_exception_conj])
+     apply (rule hoare_strengthen_postE[OF no_exception_conj])
         apply (rule_tac r = r in lookup_extra_caps_exec)
        prefer 2
        apply (elim conjE)
@@ -1055,87 +888,83 @@ lemma call_kernel_with_intent_allow_error_helper:
   using unify
   apply (simp add:call_kernel_with_intent_def)
   apply (wp thread_has_error_wp)
-    apply (simp add:call_kernel_loop_def)
-    apply (rule_tac P = "thread_ptr = root_tcb_id" in hoare_gen_asm)
-    apply (rule_tac Q = "\<lambda>r s. (cdl_current_thread s = Some root_tcb_id
-                             \<and> cdl_current_domain s = minBound) \<longrightarrow> (
-      ((\<not> tcb_has_error (the (cdl_current_thread s)) s) \<longrightarrow> Q s) \<and>
-      ((tcb_has_error (the (cdl_current_thread s)) s) \<longrightarrow> Perror s))"
-      in hoare_strengthen_post[rotated])
-    apply (fastforce simp: error_imp)
-    apply wp
-       (* fragile , do not know why *)
-       apply (rule hoare_vcg_imp_lift[where P' = "\<lambda>s. cdl_current_thread s \<noteq> Some root_tcb_id
-                                                    \<or> cdl_current_domain s \<noteq> minBound"])
-        apply (rule hoare_pre,(wp hoare_vcg_imp_lift|wpc|simp cong: if_cong)+)[1]
-        apply (wp | wpc | simp)+
-        apply (rule hoare_pre_cont)
-       apply (wp has_restart_cap_sep_wp[where cap = RunningCap])+
-       apply simp
-      apply (rule_tac current_thread1=root_tcb_id and current_domain1=minBound in
-                        hoare_strengthen_post[OF schedule_no_choice_wp])
-      apply (clarsimp, assumption)
-     apply clarsimp
-    apply (rule_tac Q = "\<lambda>r a. (\<not> tcb_has_error root_tcb_id a \<longrightarrow> (Q a
-      \<and> cdl_current_thread a = Some root_tcb_id
-      \<and> cdl_current_domain a = minBound
-      \<and> <(root_tcb_id, tcb_pending_op_slot) \<mapsto>c RunningCap \<and>* (\<lambda>s. True)> a))
-      \<and> (tcb_has_error root_tcb_id a \<longrightarrow> (Perror a
-      \<and> cdl_current_thread a = Some root_tcb_id
-      \<and> cdl_current_domain a = minBound
-      \<and> <(root_tcb_id, tcb_pending_op_slot) \<mapsto>c RunningCap \<and>* (\<lambda>s. True)> a))"
-      in hoare_strengthen_post[rotated])
-     apply fastforce
-       apply (rule whileLoop_wp[where
-               I = "\<lambda>rv s. case rv of Inl _ \<Rightarrow> (tcb_at'
-                    (\<lambda>tcb. cdl_intent_op (cdl_tcb_intent tcb) = Some intent_op \<and>
-                           cdl_intent_cap (cdl_tcb_intent tcb) = cdl_intent_cap intent \<and>
-                           cdl_intent_extras (cdl_tcb_intent tcb) = cdl_intent_extras intent \<and>
-                           cdl_intent_error (cdl_tcb_intent tcb) = False)
-                           root_tcb_id s
-                    \<and> cdl_current_thread s = Some root_tcb_id
-                    \<and> cdl_current_domain s = minBound \<and> Pd2 s)
-               | Inr rv \<Rightarrow> Q (Inr rv) s" and Q=Q for Q, rotated])
-        apply (case_tac r, simp_all add: isLeft_def)[1]
-       apply (simp add: validE_def[symmetric])
-       apply (rule hoare_pre, wp)
-         apply (simp add: validE_def, (wp | simp add: validE_def[symmetric])+)
-         apply (wp handle_pending_interrupts_no_ntf_cap)
-
-    apply (rule handle_event_syscall_allow_error
-      [where cur_thread = root_tcb_id
-         and intent_op = intent_op
-         and intent_cptr = intent_cptr
-         and intent_extra = intent_extra])
-            apply (wp set_cap_wp
-              set_cap_hold delete_cap_simple_wp[where cap = RestartCap])[1]
-           apply (rule decode_invocation_allow_error)
-          apply (rule lookup_extra_caps_exec)
-         apply (rule lookup_cap_and_slot_exec)
-        apply (unfold validE_R_def)
-        apply (rule hoare_post_impErr)
-          apply (rule lookup_cap_and_slot_exec)
+        apply (simp add:call_kernel_loop_def)
+        apply (rule_tac P = "thread_ptr = root_tcb_id" in hoare_gen_asm)
+        apply (rule_tac Q'="\<lambda>r s. (cdl_current_thread s = Some root_tcb_id
+                                    \<and> cdl_current_domain s = minBound) \<longrightarrow>
+                                       (\<not>tcb_has_error (the (cdl_current_thread s)) s \<longrightarrow> Q s) \<and>
+                                       (tcb_has_error (the (cdl_current_thread s)) s \<longrightarrow> Perror s)"
+                        in hoare_strengthen_post[rotated])
+         apply (fastforce simp: error_imp)
+        apply wp (* fragile , do not know why *)
+           apply (rule hoare_vcg_imp_lift[where P' = "\<lambda>s. cdl_current_thread s \<noteq> Some root_tcb_id
+                                                          \<or> cdl_current_domain s \<noteq> minBound"])
+            apply (rule hoare_pre,(wp hoare_vcg_imp_lift|wpc|simp cong: if_cong)+)[1]
+           apply (wp | wpc | simp)+
+            apply (rule hoare_pre_cont)
+           apply (wp has_restart_cap_sep_wp[where cap = RunningCap])+
          apply simp
-        apply simp
-       apply ((wp corrupt_ipc_buffer_sep_inv corrupt_ipc_buffer_active_tcbs
-         mark_tcb_intent_error_hold corrupt_ipc_buffer_hold | simp)+)[4]
-     apply (rule hoare_post_impErr[OF perform_invocation_hold])
-       apply (fastforce simp:sep_state_projection_def sep_any_def
-         sep_map_c_def sep_conj_def)
-      apply simp
-     apply (wp set_restart_cap_hold)
-    apply (clarsimp dest!:error_imp)
-    apply (sep_cancel, simp)
-    apply (clarsimp simp: isLeft_def)
-   apply (rule_tac P = "thread_ptr = root_tcb_id" in hoare_gen_asm)
-   apply simp
-   apply (wp upd_thread update_thread_wp)+
-  apply (clarsimp)
-  apply (clarsimp simp:sep_map_c_conj sep_map_f_conj object_at_def
-    object_project_def sep_state_projection_def
-    split:option.splits cdl_object.split)
+         apply (rule_tac current_thread1=root_tcb_id and current_domain1=minBound in
+                         hoare_strengthen_post[OF schedule_no_choice_wp])
+         apply (clarsimp, assumption)
+        apply clarsimp
+        apply (rule_tac Q'=
+               "\<lambda>r a. (\<not> tcb_has_error root_tcb_id a \<longrightarrow> (Q a
+                            \<and> cdl_current_thread a = Some root_tcb_id
+                            \<and> cdl_current_domain a = minBound
+                            \<and> <(root_tcb_id, tcb_pending_op_slot) \<mapsto>c RunningCap \<and>* (\<lambda>s. True)> a))
+                            \<and> (tcb_has_error root_tcb_id a \<longrightarrow> (Perror a
+                            \<and> cdl_current_thread a = Some root_tcb_id
+                            \<and> cdl_current_domain a = minBound
+                            \<and> <(root_tcb_id, tcb_pending_op_slot) \<mapsto>c RunningCap \<and>* (\<lambda>s. True)> a))"
+               in hoare_strengthen_post[rotated])
+         apply fastforce
+        apply (rule whileLoop_wp[where
+                I = "\<lambda>rv s. case rv of Inl _ \<Rightarrow>
+                     (tcb_at'
+                     (\<lambda>tcb. cdl_intent_op (cdl_tcb_intent tcb) = Some intent_op \<and>
+                            cdl_intent_cap (cdl_tcb_intent tcb) = cdl_intent_cap intent \<and>
+                            cdl_intent_extras (cdl_tcb_intent tcb) = cdl_intent_extras intent \<and>
+                            cdl_intent_error (cdl_tcb_intent tcb) = False)
+                            root_tcb_id s \<and>
+                     cdl_current_thread s = Some root_tcb_id \<and>
+                     cdl_current_domain s = minBound \<and> Pd2 s)
+                | Inr rv \<Rightarrow> Q (Inr rv) s" and Q=Q for Q, rotated])
+         apply (case_tac r, simp_all)[1]
+        apply (simp add: validE_def[symmetric])
+        apply (wp handle_pending_interrupts_no_pending)
+         apply (rule handle_event_syscall_allow_error
+                       [where cur_thread = root_tcb_id
+                          and intent_op = intent_op
+                          and intent_cptr = intent_cptr
+                          and intent_extra = intent_extra])
+                    apply (wp set_cap_wp
+                              set_cap_hold delete_cap_simple_wp[where cap = RestartCap])[1]
+                   apply (rule decode_invocation_allow_error)
+                  apply (rule lookup_extra_caps_exec)
+                 apply (rule lookup_cap_and_slot_exec)
+                apply (unfold validE_R_def)
+                apply (rule hoare_strengthen_postE)
+                  apply (rule lookup_cap_and_slot_exec)
+                 apply simp
+                apply simp
+               apply ((wp corrupt_ipc_buffer_sep_inv corrupt_ipc_buffer_active_tcbs
+                          mark_tcb_intent_error_hold corrupt_ipc_buffer_hold | simp)+)[4]
+           apply (rule hoare_strengthen_postE[OF perform_invocation_hold])
+            apply (fastforce simp:sep_state_projection_def sep_any_def sep_map_c_def sep_conj_def)
+           apply simp
+          apply (wp set_restart_cap_hold)
+         apply (clarsimp dest!:error_imp)
+         apply (sep_cancel, simp)
+        apply (clarsimp split: sum.split_asm)
+       apply (rule_tac P = "thread_ptr = root_tcb_id" in hoare_gen_asm)
+       apply simp
+       apply (wp upd_thread update_thread_wp)+
+  apply (clarsimp simp: sep_map_c_conj sep_map_f_conj object_at_def
+                        object_project_def sep_state_projection_def
+                  split:option.splits cdl_object.split)
   apply (case_tac z)
-    apply (clarsimp dest!:arg_cong[where f= object_type],simp add:object_type_def)+
+           apply (clarsimp dest!:arg_cong[where f= object_type],simp add:object_type_def)+
   done
 
 definition
@@ -1149,13 +978,8 @@ lemma invoke_cnode_insert_cap':
   apply (simp add:validE_def)
   apply (rule hoare_name_pre_state)
   apply (clarsimp simp:invoke_cnode_def liftE_bindE validE_def[symmetric])
-  apply (rule alternative_valid)
-   apply (rule hoare_pre)
-    apply (rule insert_cap_sibling_wp)
-   apply (simp add:cap_of_insert_call_def)
-  apply (rule hoare_pre)
-   apply (rule insert_cap_child_wp)
-  apply (simp add:cap_of_insert_call_def)
+  apply (wpsimp wp: insert_cap_sibling_wp insert_cap_child_wp
+                simp: cap_of_insert_call_def)
   done
 
 lemma object_to_sep_state_slot:
@@ -1176,13 +1000,13 @@ lemma sep_map_c_asid_reset:
    apply clarsimp
    apply (case_tac "\<not> has_slots obj")
     apply simp
-   apply (rule_tac x = "update_slots (object_slots obj(snd ptr \<mapsto> cap')) obj"
+   apply (rule_tac x = "update_slots ((object_slots obj)(snd ptr \<mapsto> cap')) obj"
      in exI)
    apply (simp add:sep_map_general_def object_to_sep_state_slot)
   apply clarsimp
   apply (case_tac "\<not> has_slots obj")
    apply simp
-  apply (rule_tac x = "update_slots (object_slots obj(snd ptr \<mapsto> cap)) obj"
+  apply (rule_tac x = "update_slots ((object_slots obj)(snd ptr \<mapsto> cap)) obj"
     in exI)
   apply (simp add:sep_map_general_def object_to_sep_state_slot)
   done
@@ -1206,6 +1030,11 @@ lemma reset_cap_asid_derived:
 lemma reset_cap_asid_update_cap_rights:
   "reset_cap_asid (update_cap_rights rights b) = update_cap_rights rights (reset_cap_asid b)"
   by (case_tac b,simp_all add:update_cap_rights_def reset_cap_asid_def)
+
+lemma update_cap_rights_reset_cap_asid:
+  "\<lbrakk>reset_cap_asid cap = reset_cap_asid cap'; rights = rights'\<rbrakk> \<Longrightarrow>
+   reset_cap_asid (update_cap_rights rights cap) = reset_cap_asid (update_cap_rights rights' cap')"
+  by (case_tac cap', auto simp: update_cap_rights_def dest!: reset_cap_asid_simps2)
 
 lemma use_sep_true_for_sep_map_c:
   "\<lbrakk> < slot \<mapsto>c cap \<and>* (\<lambda>s. True)> s ; < slot \<mapsto>c - \<and>* R> s\<rbrakk>
