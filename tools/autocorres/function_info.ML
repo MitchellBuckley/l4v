@@ -278,7 +278,7 @@ fun calc_call_graph fn_infos = let
           cmp = String.compare,
           graph = Symtab.lookup fn_callees_lists #> the,
           converse = Symtab.lookup fn_callers_lists #> the
-        } (Symtab.keys fn_callees_lists |> sort String.compare)
+        } (Symtab.keys fn_callees_lists |> sort_strings)
         |> map Symset.make;
 
   val fn_callees = Symtab.map (K Symset.make) fn_callees_lists;
@@ -377,14 +377,18 @@ fun init_function_info ctxt filename = let
      * never defined. In this case, we replace the body of the function with
      * what amounts to a "fail" command. Any C body is a valid refinement of
      * this, allowing our abstraction to succeed.
+     *
+     * We do the same for exit stubs (DONT_RETURN functions).
      *)
     val const = Utils.get_term ctxt (name ^ "_'proc");
     val myvars_typ = #state_type prog_info;
-    val (definition, invented) =
-        (Proof_Context.get_thm ctxt (name ^ "_body_def"), false)
-        handle ERROR _ =>
-          (Thm.instantiate ([((("'a", 0), ["HOL.type"]), Thm.ctyp_of ctxt myvars_typ)], [])
+    fun undefined_body () =
+          (Thm.instantiate (TVars.make [((("'a", 0), ["HOL.type"]), Thm.ctyp_of ctxt myvars_typ)], Vars.empty)
                            @{thm undefined_function_body_def}, true);
+    val (definition, invented) =
+        if ProgramAnalysis.is_exit_stub csenv name then undefined_body ()
+        else (Proof_Context.get_thm ctxt (name ^ "_body_def"), false)
+             handle ERROR _ => undefined_body ();
     in {
          name = name,
          phase = CP,

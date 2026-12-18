@@ -16,6 +16,7 @@ begin
 
 (* FIXME x64: add all machine operations as required *)
 locale kernel_m = kernel +
+
 assumes getFaultAddr_ccorres:
   "ccorres (=) ret__unsigned_long_' \<top> UNIV []
            (doMachineOp getFaultAddress)
@@ -37,41 +38,21 @@ assumes ioapicMapPinToVector_ccorres:
      (doMachineOp (ioapicMapPinToVector ioapic pin level polarity vector))
      (Call ioapic_map_pin_to_vector_'proc)"
 
-(* FIXME: x64: Currently don't verify FPU lazy state switching (VER-951) *)
-assumes nativeThreadUsingFPU_ccorres:
-  "ccorres (\<lambda>rv rv'. rv' = from_bool rv) ret__unsigned_long_'
-     (tcb_at' thread)
-     (UNIV \<inter> \<lbrace>\<acute>thread = tcb_ptr_to_ctcb_ptr thread\<rbrace>)
-     []
-     (doMachineOp (nativeThreadUsingFPU thread))
-     (Call nativeThreadUsingFPU_'proc)"
-
-assumes switchFpuOwner_ccorres:
-  "ccorres dc xfdc \<top>
-     (UNIV \<inter> \<lbrace>\<acute>new_owner = Ptr new_owner\<rbrace>
-           \<inter> \<lbrace>\<acute>cpu = cpu\<rbrace>)
-     []
-     (doMachineOp (switchFpuOwner new_owner cpu))
-     (Call switchFpuOwner_'proc)"
-
-(* FIXME x64: double-check this, assumption is ccorres holds regardless of in_kernel *)
 (* FIXME x64: accessor function relation was complicated on ARM, testing if you don't
               need it to be that way *)
 assumes getActiveIRQ_ccorres:
-"\<And>in_kernel.
-   ccorres (\<lambda>(a::8 word option) c::64 word.
+  "ccorres (\<lambda>(a::8 word option) c::64 word.
      case a of None \<Rightarrow> c = (0xFF::64 word)
      | Some (x::8 word) \<Rightarrow> c = ucast x \<and> c \<noteq> (0xFF::64 word))
      ret__unsigned_long_'
      \<top> UNIV hs
- (doMachineOp (getActiveIRQ in_kernel)) (Call getActiveIRQ_'proc)"
+     (doMachineOp getActiveIRQ) (Call getActiveIRQ_'proc)"
 
 (* This is not very correct, however our current implementation of Hardware in haskell is stateless *)
 assumes isIRQPending_ccorres:
-  "\<And>in_kernel.
-     ccorres (\<lambda>rv rv'. rv' = from_bool (rv \<noteq> None)) ret__unsigned_long_'
-      \<top> UNIV []
-      (doMachineOp (getActiveIRQ in_kernel)) (Call isIRQPending_'proc)"
+  "ccorres (\<lambda>rv rv'. rv' = from_bool (rv \<noteq> None)) ret__unsigned_long_'
+    \<top> UNIV []
+    (doMachineOp getActiveIRQ) (Call isIRQPending_'proc)"
 
 assumes getActiveIRQ_Normal:
   "\<Gamma> \<turnstile> \<langle>Call getActiveIRQ_'proc, Normal s\<rangle> \<Rightarrow> s' \<Longrightarrow> isNormal s'"
@@ -95,43 +76,24 @@ assumes invalidateLocalPageStructureCacheASID_ccorres:
            (doMachineOp (invalidateLocalPageStructureCacheASID vspace asid))
            (Call invalidateLocalPageStructureCacheASID_'proc)"
 
-(* The following are fastpath specific assumptions.
-   We might want to move them somewhere else. *)
 
-(*
-  @{text slowpath} is an assembly stub that switches execution
-  from the fastpath to the slowpath. Its contract is equivalence
-  to the toplevel slowpath function @{term callKernel} for the
-  @{text SyscallEvent} case.
-*)
-assumes slowpath_ccorres:
-  "ccorres dc xfdc
-     (\<lambda>s. invs' s \<and> ct_in_state' ((=) Running) s)
-     ({s. syscall_' s = syscall_from_H ev})
-     [SKIP]
-     (callKernel (SyscallEvent ev)) (Call slowpath_'proc)"
+(* FPU-related machine ops *)
 
-(*
-  @{text slowpath} does not return, but uses the regular
-  slowpath kernel exit instead.
-*)
-assumes slowpath_noreturn_spec:
-  "\<Gamma> \<turnstile> UNIV Call slowpath_'proc {},UNIV"
+assumes saveFpuState_ccorres:
+  "ccorres dc xfdc (tcb_at' t) (\<lbrace>\<acute>thread = tcb_ptr_to_ctcb_ptr t \<rbrace>) []
+     (saveFpuState t) (Call saveFpuState_'proc)"
 
-(*
-  @{text fastpath_restore} updates badge and msgInfo registers
-  and returns to the user.
-*)
-assumes fastpath_restore_ccorres:
-  "ccorres dc xfdc
-     (\<lambda>s. t = ksCurThread s)
-     ({s. badge_' s = bdg} \<inter> {s. msgInfo_' s = msginfo}
-           \<inter> {s. cur_thread_' s = tcb_ptr_to_ctcb_ptr t})
-     [SKIP]
-     (asUser t (zipWithM_x setRegister
-               [X64_H.badgeRegister, X64_H.msgInfoRegister]
-               [bdg, msginfo]))
-     (Call fastpath_restore_'proc)"
+assumes loadFpuState_ccorres:
+  "ccorres dc xfdc (tcb_at' t) (\<lbrace>\<acute>thread = tcb_ptr_to_ctcb_ptr t \<rbrace>) []
+     (loadFpuState t) (Call loadFpuState_'proc)"
+
+assumes enableFpu_ccorres:
+  "ccorres dc xfdc \<top> UNIV []
+     (doMachineOp enableFpu) (Call enableFpu_'proc)"
+
+assumes disableFpu_ccorres:
+  "ccorres dc xfdc \<top> UNIV []
+     (doMachineOp disableFpu) (Call disableFpu_'proc)"
 
 assumes ackInterrupt_ccorres:
   "ccorres dc xfdc \<top> UNIV hs
@@ -181,6 +143,10 @@ assumes out32_ccorres:
            (Call out32_'proc)"
 
 context kernel_m begin
+
+lemma wrap_config_set_spec:
+  "\<forall>s. \<Gamma> \<turnstile> {s} Call wrap_config_set_'proc \<lbrace>\<acute>ret__int = x_' s\<rbrace>"
+  by (rule allI, rule conseqPre, vcg) clarsimp
 
 lemma index_xf_for_sequence:
   "\<forall>s f. index_' (index_'_update f s) = f (index_' s)

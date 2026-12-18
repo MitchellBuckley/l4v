@@ -14,7 +14,7 @@ Setup for arch-specific access control.
 
 \<close>
 
-(* c.f.  auth_ipc_buffers *)
+(* c.f. auth_ipc_buffers *)
 definition ipc_buffer_has_auth :: "'a PAS \<Rightarrow> obj_ref \<Rightarrow> obj_ref option \<Rightarrow> bool" where
    "ipc_buffer_has_auth aag thread \<equiv>
     case_option True (\<lambda>p. is_aligned p msg_align_bits \<and>
@@ -23,7 +23,7 @@ definition ipc_buffer_has_auth :: "'a PAS \<Rightarrow> obj_ref \<Rightarrow> ob
 lemma ipc_buffer_has_auth_wordE:
   "\<lbrakk> ipc_buffer_has_auth aag thread (Some buf); p \<in> ptr_range (buf + off) sz;
      is_aligned off sz; sz \<le> msg_align_bits; off < 2 ^ msg_align_bits \<rbrakk>
-     \<Longrightarrow> abs_has_auth_to aag Write thread p"
+   \<Longrightarrow> abs_has_auth_to aag Write thread p"
   unfolding ipc_buffer_has_auth_def
   by (fastforce elim: bspec set_mp[OF ptr_range_subset])
 
@@ -33,7 +33,7 @@ lemma is_transferable_ArchCap[simp]:
 
 lemma mapM_set':
   assumes ip: "\<And>x y. \<lbrakk> x \<in> set xs; y \<in> set xs \<rbrakk> \<Longrightarrow> \<lbrace>I x and I y\<rbrace> f x \<lbrace>\<lambda>_. I y\<rbrace>"
-  and rl: "\<And>s. (\<forall>x \<in> set xs. I x s) \<Longrightarrow> P s"
+  assumes rl: "\<And>s. (\<forall>x \<in> set xs. I x s) \<Longrightarrow> P s"
   shows "\<lbrace>\<lambda>s. (\<forall>x \<in> set xs. I x s)\<rbrace> mapM f xs \<lbrace>\<lambda>_. P\<rbrace>"
   apply (rule hoare_post_imp[OF rl])
    apply assumption
@@ -54,7 +54,7 @@ lemma mapM_set':
 
 lemma mapM_set'':
   assumes ip: "\<And>x y. \<lbrakk> x \<in> set xs; y \<in> set xs \<rbrakk> \<Longrightarrow> \<lbrace>I x and I y and Q\<rbrace> f x \<lbrace>\<lambda>_. I y and Q\<rbrace>"
-  and rl: "\<And>s. (\<forall>x \<in> set xs. I x s) \<and> Q s \<Longrightarrow> P s"
+  assumes rl: "\<And>s. (\<forall>x \<in> set xs. I x s) \<and> Q s \<Longrightarrow> P s"
   shows "\<lbrace>\<lambda>s. (\<forall>x \<in> set xs. I x s) \<and> Q s\<rbrace> mapM f xs \<lbrace>\<lambda>_. P\<rbrace>"
   apply (rule hoare_post_imp[OF rl])
    apply assumption
@@ -67,39 +67,49 @@ lemma mapM_set'':
       apply (auto simp: neq_Nil_conv)
   done
 
+lemma as_user_state_vrefs:
+  "as_user t f \<lbrace>\<lambda>s :: det_state. P (state_vrefs s)\<rbrace>"
+  apply (simp add: as_user_def)
+  apply (wpsimp wp: set_object_wp)
+  apply (clarsimp simp: state_vrefs_tcb_upd obj_at_def is_obj_defs
+                 elim!: rsubst[where P=P, OF _ ext]
+                 dest!: get_tcb_SomeD)
+  done
+
 lemma as_user_pas_refined[wp]:
   "as_user t f \<lbrace>pas_refined aag\<rbrace>"
   apply (simp add: pas_refined_def state_objs_to_policy_def)
   apply (rule hoare_pre)
    apply wps
-   apply wp
+   apply (wp as_user_state_vrefs)
   apply simp
   done
 
-crunches set_message_info
+crunch set_message_info
   for pas_refined[wp]: "pas_refined aag"
   and cdt[wp]: "\<lambda>s. P (cdt s)"
 
-crunches do_machine_op
-  for thread_states[wp]: "\<lambda>s. P (thread_states s)"
-  and state_vrefs[wp]: "\<lambda>s :: 'a :: state_ext state. P (state_vrefs s)"
+crunch do_machine_op
+  for thread_st_auth[wp]: "\<lambda>s. P (thread_st_auth s)"
+  and state_vrefs[wp]: "\<lambda>s :: det_state. P (state_vrefs s)"
 
-crunch integrity_autarch: set_message_info "integrity aag X st"
+crunch set_message_info
+  for integrity_autarch: "integrity aag X st"
 
 (* FIXME: move *)
-lemma set_mrs_thread_states[wp]:
-  "set_mrs thread buf msgs \<lbrace>\<lambda>s. P (thread_states s)\<rbrace>"
+lemma set_mrs_thread_st_auth[wp]:
+  "set_mrs thread buf msgs \<lbrace>\<lambda>s. P (thread_st_auth s)\<rbrace>"
   supply if_split[split del]
   apply (simp add: set_mrs_def split_def set_object_def get_object_def)
   apply (wpsimp wp: gets_the_wp get_wp put_wp mapM_x_wp'
               simp: zipWithM_x_mapM_x split_def store_word_offs_def)
-  apply (clarsimp simp: fun_upd_def[symmetric] thread_states_preserved)
+  apply (clarsimp simp: fun_upd_def[symmetric] thread_st_auth_preserved)
   done
 
 lemma set_mrs_thread_bound_ntfns[wp]:
   "set_mrs thread buf msgs \<lbrace>\<lambda>s. P (thread_bound_ntfns s)\<rbrace>"
   supply if_split[split del]
-  apply (simp add: set_mrs_def split_def set_object_def get_object_def )
+  apply (simp add: set_mrs_def split_def set_object_def get_object_def)
   apply (wpsimp wp: gets_the_wp get_wp put_wp mapM_x_wp' dmo_wp
               simp: zipWithM_x_mapM_x split_def store_word_offs_def no_irq_storeWord)
   apply (clarsimp simp: fun_upd_def[symmetric] thread_bound_ntfns_preserved)
@@ -130,17 +140,26 @@ lemma delete_objects_invs_ex:
 
 lemma is_subject_asid_into_loas:
   "\<lbrakk> is_subject_asid aag asid; pas_refined aag s \<rbrakk>
-     \<Longrightarrow> label_owns_asid_slot aag (pasSubject aag) asid"
+   \<Longrightarrow> label_owns_asid_slot aag (pasSubject aag) asid"
   unfolding label_owns_asid_slot_def
   by (clarsimp simp: pas_refined_refl)
 
-
-locale Arch_AC_1 =
+locale Arch_AC =
+  fixes aag :: "'a PAS"
   assumes set_mrs_state_vrefs[wp]:
-    "set_mrs thread buf msgs \<lbrace>\<lambda>s :: det_ext state. P (state_vrefs s)\<rbrace>"
-  and mul_add_word_size_lt_msg_align_bits_ofnat:
-    "\<lbrakk> p < 2 ^ (msg_align_bits - word_size_bits); k < 4 \<rbrakk>
-       \<Longrightarrow> of_nat p * of_nat word_size + k < (2 :: obj_ref) ^ msg_align_bits"
+    "\<And>P. set_mrs thread buf msgs \<lbrace>\<lambda>s :: det_state. P (state_vrefs s)\<rbrace>"
+  assumes set_mrs_state_hyp_refs_of[wp]:
+    "\<And>P. set_mrs thread buf msgs \<lbrace>\<lambda>s :: det_state. P (state_hyp_refs_of s)\<rbrace>"
+  assumes storeWord_respects:
+    "\<lbrace>\<lambda>ms. integrity aag X st (s\<lparr>machine_state := ms\<rparr>) \<and>
+           (\<forall>p' \<in> ptr_range p word_size_bits. aag_has_auth_to aag Write p')\<rbrace>
+     storeWord p v
+     \<lbrace>\<lambda>_ ms. integrity aag X st (s\<lparr>machine_state := ms\<rparr>)\<rbrace>"
+  assumes mul_add_word_size_lt_msg_align_bits_ofnat:
+  "\<lbrakk> n < 2 ^ (msg_align_bits - word_size_bits); k < word_size \<rbrakk>
+   \<Longrightarrow> of_nat n * of_nat word_size + k < (2 :: obj_ref) ^ msg_align_bits"
+  assumes zero_less_word_size[simp]:
+    "0 < (word_size :: obj_ref)"
 begin
 
 lemmas mul_word_size_lt_msg_align_bits_ofnat =
@@ -215,6 +234,33 @@ lemma set_mrs_integrity_autarch:
   apply simp
   done
 
-end
+end (* Arch_AC *)
+
+locale Arch_AC_2 = Arch_AC +
+  fixes authorised_arch_inv :: "'a PAS \<Rightarrow> arch_invocation \<Rightarrow> det_state \<Rightarrow> bool"
+  assumes invoke_arch_respects:
+    "\<lbrace>integrity aag X st and authorised_arch_inv aag ai and pas_refined aag and invs
+                         and valid_arch_inv ai and is_subject aag \<circ> cur_thread\<rbrace>
+     arch_perform_invocation ai
+     \<lbrace>\<lambda>_. integrity aag X st\<rbrace>"
+  assumes invoke_arch_pas_refined:
+    "\<lbrace>pas_refined aag and pas_cur_domain aag and invs and ct_active
+                      and valid_arch_inv ai and authorised_arch_inv aag ai\<rbrace>
+     arch_perform_invocation ai
+     \<lbrace>\<lambda>_. pas_refined aag\<rbrace>"
+  assumes decode_arch_invocation_authorised:
+    "\<lbrace>invs and pas_refined aag and cte_wp_at ((=) (ArchObjectCap cap)) slot
+           and (\<lambda>s. \<forall>(cap, slot) \<in> set excaps. cte_wp_at ((=) cap) slot s)
+           and K (\<forall>(cap, slot) \<in> {(ArchObjectCap cap, slot)} \<union> set excaps.
+                    aag_cap_auth aag (pasObjectAbs aag (fst slot)) cap \<and>
+                    is_subject aag (fst slot) \<and>
+                    (\<forall>v \<in> cap_asid' cap. is_subject_asid aag v))\<rbrace>
+     arch_decode_invocation label msg x_slot slot cap excaps
+     \<lbrace>authorised_arch_inv aag\<rbrace>, -"
+  assumes authorised_arch_inv_sa_update[simp]:
+    "authorised_arch_inv aag i (scheduler_action_update (\<lambda>_. act) s) =
+     authorised_arch_inv aag i s"
+  assumes set_thread_state_authorised_arch_inv[wp]:
+    "set_thread_state ref ts \<lbrace>authorised_arch_inv aag i\<rbrace>"
 
 end

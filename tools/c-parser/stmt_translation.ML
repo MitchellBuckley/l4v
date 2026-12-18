@@ -10,7 +10,6 @@ structure Data = Generic_Data
 (
   type T = (int * (ProgramAnalysis.asm_stmt_elements -> bool)) list
   val empty = []
-  val extend = I
   fun merge data = Ord_List.merge (int_ord o apply2 fst) data
 )
 
@@ -656,17 +655,23 @@ in
       val reg_cty = Unsigned ImplementationNumbers.ptr_t;
       val (nm, vol, ret, args) = ProgramAnalysis.split_asm_stmt (AsmStmt st)
       val _ = if ASM_Ignore_Hooks.ignore_thy (nm, vol, ret, args) sg
-        then raise Fail "hook fired" else ()
+        then (Feedback.warnStr'(sleft stmt, sright stmt,
+                "inline asm statement is ignored by an ASM_Ignore_Hooks hook. \
+                \It will be translated as an asm_semantics_ok_to_ignore guard, \
+                \which SimplExport does not handle.");
+              raise Fail "hook fired")
+        else ()
       val sty = hd styargs
+      fun pos e = SourcePos.toString (eleft e) ^ ": "
       val ret = case ret of NONE => (fn x => (fn s => s))
         | SOME r => valOf (lval_of (expr_term r))
-            handle Option => error ("Value (" ^ expr_string r
+            handle Option => error (pos r ^ "Value (" ^ expr_string r
                 ^ ") without l-value used as asm stmt lval specifier.")
       val x = Free ("x", addr_ty)
       val ret = mk_abs (x, mk_abs (svar, ret x svar))
       fun conv_arg arg = mk_abs (svar, rval_of (typecast
             (sg, reg_cty, expr_term arg)) svar)
-        handle Option => error ("Value (" ^ expr_string arg
+        handle Option => error (pos arg ^ "Value (" ^ expr_string arg
                 ^ ") without r-value used as asm stmt rval specifier.")
       val args = map conv_arg args
     in
@@ -826,6 +831,11 @@ fun fndefn_term (state : CalculateState.mungedb) cse fninfo rcdinfo ms globty st
      If the last statement of the function is not a return, the flow of
      control will just fall through the bottom of the function, which is
      fine.
+
+     Exiting functions (see ProgramAnalysis) are an exception. These functions
+     have no catch, so that the exception of an exit stub can propagate to the
+     top. They are guaranteed to contain no return statements and to have
+     return type void.
   *)
   val body_stmts' =
       case ProgramAnalysis.get_rettype fname cse of
@@ -834,7 +844,8 @@ fun fndefn_term (state : CalculateState.mungedb) cse fninfo rcdinfo ms globty st
       | _ => list_mk_seq [body_stmts,
                           mk_guard (mk_empty statetype) dont_reach_error
                                    (mk_skip_t styargs)]
-  val body = mk_catch_t styargs $ body_stmts' $ mk_skip_t styargs
+  val body = if ProgramAnalysis.is_exiting_fn cse fname then body_stmts'
+             else mk_catch_t styargs $ body_stmts' $ mk_skip_t styargs
 in
   (fname, body, strip_invs body statetype)
 end

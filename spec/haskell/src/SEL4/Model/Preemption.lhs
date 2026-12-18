@@ -16,6 +16,7 @@ This module defines the types and functions used by the kernel model to implemen
 > import SEL4.Model.StateData
 
 > import Control.Monad.Except
+> import Control.Monad.Trans (lift)
 
 \end{impdetails}
 
@@ -48,7 +49,7 @@ In preemptible code, the kernel may explicitly mark a preemption point with the 
 >     workUnits <- lift $ getWorkUnits
 >     when (workUnitsLimit <= workUnits) $ do
 >       lift $ setWorkUnits 0
->       preempt <- lift $ doMachineOp (getActiveIRQ True)
+>       preempt <- lift $ doMachineOp getActiveIRQ
 >       case preempt of
 >           Just irq -> throwError irq
 >           Nothing -> return ()

@@ -23,7 +23,7 @@ lemma c_guard_abs_cte:
   apply (simp add: typ_heap_simps')
   done
 
-lemmas ccorres_move_c_guard_cte [corres_pre] = ccorres_move_c_guards  [OF c_guard_abs_cte]
+lemmas ccorres_move_c_guard_cte [ccorres_pre] = ccorres_move_c_guards  [OF c_guard_abs_cte]
 
 lemma c_guard_abs_tcb:
   fixes p :: "tcb_C ptr"
@@ -33,14 +33,26 @@ lemma c_guard_abs_tcb:
   apply simp
   done
 
-lemmas ccorres_move_c_guard_tcb [corres_pre] = ccorres_move_c_guards [OF c_guard_abs_tcb]
+lemmas ccorres_move_c_guard_tcb [ccorres_pre] = ccorres_move_c_guards [OF c_guard_abs_tcb]
 
+(* The separate h_t_valid assumption on the IRQ node avoids conditions on p, which would otherwise
+   be necessary because cte_array_relation excludes the single-slot CNodes of the IRQ node. The
+   h_t_valid assumption is easily available everywhere from rf_sr. *)
 lemma cte_array_relation_array_assertion:
-  "gsCNodes s p = Some n \<Longrightarrow> cte_array_relation s cstate
-    \<Longrightarrow> array_assertion (cte_Ptr p) (2 ^ n) (hrs_htd (t_hrs_' cstate))"
-  apply (rule h_t_array_valid_array_assertion)
-   apply (clarsimp simp: cvariable_array_map_relation_def)
-  apply simp
+  "\<lbrakk> gsCNodes s p = Some n; cte_array_relation s cstate;
+     h_t_valid (hrs_htd (t_hrs_' cstate)) c_guard intStateIRQNode_array_Ptr \<rbrakk>
+   \<Longrightarrow> array_assertion (cte_Ptr p) (2 ^ n) (hrs_htd (t_hrs_' cstate))"
+  apply (drule non_irq_cnodes_cases)
+  apply (erule disjE)
+   (* non-IRQ case *)
+   apply (rule h_t_array_valid_array_assertion)
+    apply (clarsimp simp: cvariable_array_map_relation_def)
+   apply simp
+  (* IRQ case *)
+  apply (clarsimp simp: intStateIRQNode_slots_def)
+  apply (drule array_ptr_valid_array_assertionD)
+  apply (drule_tac j=i in array_assertion_shrink_leftD, simp)
+  apply (fastforce elim: array_assertion_shrink_right)
   done
 
 lemma rf_sr_tcb_ctes_array_assertion':
@@ -90,13 +102,13 @@ lemma array_assertion_abs_tcb_ctes_add':
   apply (clarsimp, drule(1) rf_sr_tcb_ctes_array_assertion')
   apply (simp add: ptr_add_assertion_positive, rule disjCI2)
   apply (erule array_assertion_shrink_right)
-  apply (cases strong, simp_all add: unat_def)
+  apply (cases strong, simp_all add: unat_def del: nat_uint_eq)
   done
 
 lemmas array_assertion_abs_tcb_ctes_add
   = array_assertion_abs_tcb_ctes_add'[simplified objBits_defs mask_def, simplified]
 
-lemmas ccorres_move_array_assertion_tcb_ctes [corres_pre]
+lemmas ccorres_move_array_assertion_tcb_ctes [ccorres_pre]
     = ccorres_move_array_assertions [OF array_assertion_abs_tcb_ctes(1)]
       ccorres_move_array_assertions [OF array_assertion_abs_tcb_ctes(2)]
       ccorres_move_Guard_Seq[OF array_assertion_abs_tcb_ctes_add]
@@ -119,7 +131,7 @@ lemma c_guard_abs_tcb_ctes':
   done
 
 lemmas c_guard_abs_tcb_ctes = c_guard_abs_tcb_ctes'[simplified objBits_defs mask_def, simplified]
-lemmas ccorres_move_c_guard_tcb_ctes [corres_pre] = ccorres_move_c_guards [OF c_guard_abs_tcb_ctes]
+lemmas ccorres_move_c_guard_tcb_ctes [ccorres_pre] = ccorres_move_c_guards [OF c_guard_abs_tcb_ctes]
 
 lemma c_guard_abs_pte:
   "\<forall>s s'. (s, s') \<in> rf_sr \<and> pte_at' (ptr_val p) s \<and> True
@@ -183,7 +195,7 @@ lemmas ccorres_move_c_guard_ap = ccorres_move_c_guards [OF move_c_guard_ap]
 
 lemma array_assertion_abs_irq:
   "\<forall>s s'. (s, s') \<in> rf_sr \<and> True
-        \<and> (n s' \<le> 256 \<and> (x s' \<noteq> 0 \<longrightarrow> n s' \<noteq> 0))
+        \<and> (n s' \<le> 2^LENGTH(irq_len) \<and> (x s' \<noteq> 0 \<longrightarrow> n s' \<noteq> 0))
     \<longrightarrow> (x s' = 0 \<or> array_assertion intStateIRQNode_Ptr (n s') (hrs_htd (t_hrs_' (globals s'))))"
   apply (intro allI impI disjCI2)
   apply (clarsimp simp: rf_sr_def cstate_relation_def Let_def)

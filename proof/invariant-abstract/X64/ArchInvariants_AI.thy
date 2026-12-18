@@ -5,19 +5,17 @@
  *)
 
 theory ArchInvariants_AI
-imports InvariantsPre_AI "Lib.Apply_Trace_Cmd"
+imports InvariantsPre_AI "Eisbach_Tools.Apply_Trace_Cmd"
 begin
 
+\<comment> \<open>---------------------------------------------------------------------------\<close>
 section "Move this up"
 
 qualify X64 (in Arch)
 
-\<comment> \<open>---------------------------------------------------------------------------\<close>
-section "Things to Move Up"
-
 (* FIXME: move to spec level *)
 (* global data and code of the kernel, not covered by any cap *)
-axiomatization
+consts
   kernel_data_refs :: "word64 set"
 
 end_qualify
@@ -25,31 +23,36 @@ end_qualify
 \<comment> \<open>---------------------------------------------------------------------------\<close>
 section "X64-specific invariant definitions"
 
-qualify X64_A (in Arch)
-(* X64 has no interest for iarch_tcb (introduced for ARM_HYP) ,
-    and we consider no non-trivial predicates of iarch_tcb,
-    so an unspecified typedecl seems appropriate.
-   In contrast to using a unit type, this avoids
-    over-simplification of idle_tcb_at predicates,
-    which would make it hard to use facts that talk about idle_tcb_at. *)
-typedecl iarch_tcb
+qualify X64 (in Arch)
+record iarch_tcb =
+  itcb_cur_fpu :: bool
 end_qualify
 
-context Arch begin global_naming X64
+context Arch begin arch_global_naming
 
-definition
-  arch_tcb_to_iarch_tcb :: "arch_tcb \<Rightarrow> iarch_tcb"
-where
-  "arch_tcb_to_iarch_tcb arch_tcb \<equiv> undefined"
+(* used to accumulate theorems for satisfying Arch interface assumptions;
+   remember to clear before starting a new accumulation *)
+named_theorems Arch_assms
+
+definition arch_tcb_to_iarch_tcb :: "arch_tcb \<Rightarrow> iarch_tcb" where
+  "arch_tcb_to_iarch_tcb arch_tcb \<equiv> \<lparr> itcb_cur_fpu = tcb_cur_fpu arch_tcb \<rparr>"
+
+(* Need one of these simp rules for each field in 'iarch_tcb' *)
+lemma arch_tcb_to_iarch_tcb_simps[simp]:
+  "itcb_cur_fpu (arch_tcb_to_iarch_tcb arch_tcb) = tcb_cur_fpu arch_tcb"
+  by (auto simp: arch_tcb_to_iarch_tcb_def)
+
+lemma iarch_tcb_simps[simp]:
+  "\<And>f. arch_tcb_to_iarch_tcb (tcb_context_update f arch_tcb) = arch_tcb_to_iarch_tcb arch_tcb"
+  by simp+
 
 lemma iarch_tcb_context_set[simp]:
   "arch_tcb_to_iarch_tcb (arch_tcb_context_set p tcb) = arch_tcb_to_iarch_tcb tcb"
-  by (auto simp: arch_tcb_to_iarch_tcb_def arch_tcb_context_set_def)
+  by (auto simp: arch_tcb_context_set_def)
 
 lemma iarch_tcb_set_registers[simp]:
-  "arch_tcb_to_iarch_tcb (arch_tcb_set_registers regs arch_tcb)
-     = arch_tcb_to_iarch_tcb arch_tcb"
-  by (simp add: arch_tcb_to_iarch_tcb_def)
+  "arch_tcb_to_iarch_tcb (arch_tcb_set_registers regs arch_tcb) = arch_tcb_to_iarch_tcb arch_tcb"
+  by (auto simp: arch_tcb_set_registers_def)
 
 (* These simplifications allows us to keep many arch-specific proofs unchanged. *)
 
@@ -301,14 +304,14 @@ primrec
   acap_class :: "arch_cap \<Rightarrow> capclass"
 where
   "acap_class (ASIDPoolCap x y)       = PhysicalClass"
-| "acap_class (ASIDControlCap)        = ASIDMasterClass"
+| "acap_class (ASIDControlCap)        = OtherCapClass"
 | "acap_class (PageCap d x y m sz z)  = PhysicalClass"
 | "acap_class (PageTableCap x y)      = PhysicalClass"
 | "acap_class (PageDirectoryCap x y)  = PhysicalClass"
 | "acap_class (PDPointerTableCap x y) = PhysicalClass"
 | "acap_class (PML4Cap x y)           = PhysicalClass"
-| "acap_class (IOPortCap x y)         = IOPortClass"
-| "acap_class (IOPortControlCap)      = IOPortClass"
+| "acap_class (IOPortCap x y)         = OtherCapClass"
+| "acap_class (IOPortControlCap)      = OtherCapClass"
 
 definition
   valid_ipc_buffer_cap_arch :: "arch_cap \<Rightarrow> machine_word \<Rightarrow> bool"
@@ -600,20 +603,20 @@ definition
 where
   "vs_lookup \<equiv> \<lambda>s. vs_lookup_trans s `` vs_asid_refs (x64_asid_table (arch_state s))"
 
-definition "second_level_tables \<equiv> arch_state.x64_global_pdpts"
+abbreviation second_level_tables :: "arch_state \<Rightarrow> obj_ref list" where
+  "second_level_tables \<equiv> x64_global_pdpts"
 
 end
 
-context begin interpretation Arch .
-requalify_consts vs_lookup
-end
+(* needed for abbreviation *)
+arch_requalify_consts vs_lookup
 
 abbreviation
   vs_lookup_abbr
   ("_ \<rhd> _" [80,80] 81) where
   "rs \<rhd> p \<equiv> \<lambda>s. (rs,p) \<in> vs_lookup s"
 
-context Arch begin global_naming X64
+context Arch begin arch_global_naming
 
 abbreviation
   is_reachable_abbr :: "obj_ref \<Rightarrow> 'z::state_ext state \<Rightarrow> bool" ("\<exists>\<rhd> _" [80] 81) where
@@ -706,9 +709,8 @@ where
 
 end
 
-context begin interpretation Arch .
-requalify_consts vs_lookup_pages
-end
+(* needed for abbreviation *)
+arch_requalify_consts vs_lookup_pages
 
 abbreviation
   vs_lookup_pages_abbr
@@ -720,7 +722,7 @@ abbreviation
   "\<exists>\<unrhd> p \<equiv> \<lambda>s. \<exists>ref. (ref \<unrhd> p) s"
 
 
-context Arch begin global_naming X64
+context Arch begin arch_global_naming
 
 definition
   "vspace_obj_fun_lift \<equiv> arch_obj_fun_lift"
@@ -728,152 +730,12 @@ definition
 lemmas vspace_obj_fun_lift_expand[simp]
   = arch_obj_fun_lift_expand[folded vspace_obj_fun_lift_def]
 
-definition
-  pde_mapping_bits :: "nat"
-where
- "pde_mapping_bits \<equiv> pageBitsForSize X64LargePage"
-
-definition
-  pte_mapping_bits :: "nat"
-where
- "pte_mapping_bits \<equiv> pageBitsForSize X64SmallPage"
-
-definition
-  pdpte_mapping_bits :: "nat"
-where
- "pdpte_mapping_bits \<equiv> pageBitsForSize X64HugePage"
-
-definition
-  pml4e_mapping_bits :: "nat"
-where
-  "pml4e_mapping_bits \<equiv> pageBitsForSize X64HugePage + ptTranslationBits"
-
-
-(* FIXME x64: do we need all these things? *)
-definition
-  valid_pte_kernel_mappings :: "pte \<Rightarrow> vspace_ref
-                                   \<Rightarrow> x64_vspace_region_uses \<Rightarrow> bool"
-where
- "valid_pte_kernel_mappings pte vref uses \<equiv> case pte of
-    InvalidPTE \<Rightarrow>
-        \<forall>x \<in> {vref .. vref + 2 ^ pte_mapping_bits - 1}.
-                    uses x \<noteq> X64VSpaceKernelWindow
-  | SmallPagePTE ptr atts rghts \<Rightarrow>
-        ptrFromPAddr ptr = vref
-        \<and> (\<exists>use. (\<forall>x \<in> {vref .. vref + 2 ^ pte_mapping_bits - 1}. uses x = use)
-             \<and> (use \<in> {X64VSpaceKernelWindow, X64VSpaceDeviceWindow}))
-        \<and> rghts = {}"
-
-definition
-  valid_pt_kernel_mappings_arch :: "vspace_ref \<Rightarrow> x64_vspace_region_uses \<Rightarrow> arch_kernel_obj \<Rightarrow> bool"
-where
- "valid_pt_kernel_mappings_arch vref uses \<equiv> \<lambda> obj. case obj of
-    PageTable pt \<Rightarrow>
-        \<forall>x. valid_pte_kernel_mappings
-             (pt x) (vref + (ucast x << pte_mapping_bits)) uses
-  | _ \<Rightarrow> False"
-
-declare valid_pt_kernel_mappings_arch_def[simp]
-
-definition
-  "valid_pt_kernel_mappings vref uses = vspace_obj_fun_lift (valid_pt_kernel_mappings_arch vref uses) False"
-
-definition
-  valid_pde_kernel_mappings :: "pde \<Rightarrow> vspace_ref \<Rightarrow> x64_vspace_region_uses \<Rightarrow> 'z::state_ext state \<Rightarrow> bool"
-where
- "valid_pde_kernel_mappings pde vref uses \<equiv> case pde of
-    InvalidPDE \<Rightarrow>
-        (\<lambda>s. \<forall>x \<in> {vref .. vref + 2 ^ pde_mapping_bits - 1}.
-                    uses x \<noteq> X64VSpaceKernelWindow)
-  | PageTablePDE ptr _ _ \<Rightarrow>
-        obj_at (valid_pt_kernel_mappings vref uses)
-                    (ptrFromPAddr ptr)
-  | LargePagePDE ptr atts rghts \<Rightarrow>
-        (\<lambda>s. ptrFromPAddr ptr = vref
-             \<and> (\<exists>use. (\<forall>x \<in> {vref .. vref + 2 ^ pde_mapping_bits - 1}. uses x = use)
-                   \<and> (use \<in> {X64VSpaceKernelWindow, X64VSpaceDeviceWindow}))
-             \<and> rghts = {})"
-
-definition
-  valid_pd_kernel_mappings_arch :: "vspace_ref \<Rightarrow> x64_vspace_region_uses \<Rightarrow> 'z::state_ext state
-                                    \<Rightarrow> arch_kernel_obj \<Rightarrow> bool"
-where
- "valid_pd_kernel_mappings_arch vref uses \<equiv> \<lambda>s obj.
-  case obj of
-    PageDirectory pd \<Rightarrow>
-      (\<forall>x. valid_pde_kernel_mappings
-             (pd x) (vref + (ucast x << pde_mapping_bits)) uses s)
-  | _ \<Rightarrow> False"
-
-declare valid_pd_kernel_mappings_arch_def[simp]
-
-definition
-  "valid_pd_kernel_mappings vref uses = (\<lambda>s. vspace_obj_fun_lift (valid_pd_kernel_mappings_arch vref uses s) False)"
-
-definition
-  valid_pdpte_kernel_mappings :: "pdpte \<Rightarrow> vspace_ref \<Rightarrow> x64_vspace_region_uses \<Rightarrow> 'z::state_ext state \<Rightarrow> bool"
-where
- "valid_pdpte_kernel_mappings pdpte vref uses \<equiv> case pdpte of
-    InvalidPDPTE \<Rightarrow>
-        (\<lambda>s. \<forall>x \<in> {vref .. vref + 2 ^ pdpte_mapping_bits - 1}.
-                    uses x \<noteq> X64VSpaceKernelWindow)
-  | PageDirectoryPDPTE ptr _ _ \<Rightarrow>
-        (\<lambda>s. obj_at (valid_pd_kernel_mappings vref uses s)
-                    (ptrFromPAddr ptr) s)
-  | HugePagePDPTE ptr atts rghts \<Rightarrow>
-        (\<lambda>s. ptrFromPAddr ptr = vref
-             \<and> (\<exists>use. (\<forall>x \<in> {vref .. vref + 2 ^ pdpte_mapping_bits - 1}. uses x = use)
-                   \<and> (use \<in> {X64VSpaceKernelWindow, X64VSpaceDeviceWindow}))
-             \<and> rghts = {})"
-
-definition
-  valid_pdpt_kernel_mappings_arch :: "vspace_ref \<Rightarrow> x64_vspace_region_uses \<Rightarrow> 'z::state_ext state
-                                    \<Rightarrow> arch_kernel_obj \<Rightarrow> bool"
-where
- "valid_pdpt_kernel_mappings_arch vref uses \<equiv> \<lambda>s obj.
-  case obj of
-    PDPointerTable pdpt \<Rightarrow>
-      (\<forall>x. valid_pdpte_kernel_mappings
-             (pdpt x) (vref + (ucast x << pdpte_mapping_bits)) uses s)
-  | _ \<Rightarrow> False"
-
-declare valid_pdpt_kernel_mappings_arch_def[simp]
-
-definition
-  "valid_pdpt_kernel_mappings vref uses = (\<lambda>s. vspace_obj_fun_lift (valid_pdpt_kernel_mappings_arch vref uses s) False)"
-
-definition
-  valid_pml4e_kernel_mappings :: "pml4e \<Rightarrow> vspace_ref \<Rightarrow> x64_vspace_region_uses \<Rightarrow> 'z::state_ext state \<Rightarrow> bool"
-where
- "valid_pml4e_kernel_mappings pml4e vref uses \<equiv> case pml4e of
-    InvalidPML4E \<Rightarrow>
-        (\<lambda>s. \<forall>x \<in> {vref .. vref + 2 ^ pml4e_mapping_bits - 1}. uses x \<noteq> X64VSpaceKernelWindow)
-  | PDPointerTablePML4E ptr _ _ \<Rightarrow>
-        (\<lambda>s. obj_at (valid_pdpt_kernel_mappings vref uses s)
-                    (ptrFromPAddr ptr) s)"
-
-definition
-  valid_pml4_kernel_mappings_arch :: "x64_vspace_region_uses \<Rightarrow> 'z::state_ext state
-                                    \<Rightarrow> arch_kernel_obj \<Rightarrow> bool"
-where
- "valid_pml4_kernel_mappings_arch uses \<equiv> \<lambda>s obj.
-  case obj of
-    PageMapL4 pm \<Rightarrow>
-      (\<forall>x. valid_pml4e_kernel_mappings
-             (pm x) (canonical_address_of (ucast x << pml4e_mapping_bits)) uses s)
-  | _ \<Rightarrow> False"
-
-declare valid_pml4_kernel_mappings_arch_def[simp]
-
-definition
-  "valid_pml4_kernel_mappings uses = (\<lambda>s. vspace_obj_fun_lift (valid_pml4_kernel_mappings_arch uses s) False)"
-
+(* The invariants do not prescribe how the kernel window is mapped. What the proofs need to know
+  about kernel mappings is in valid_global_objs below. *)
 definition
   valid_global_vspace_mappings :: "'z::state_ext state \<Rightarrow> bool"
 where
- "valid_global_vspace_mappings \<equiv> \<lambda>s.
-  obj_at (valid_pml4_kernel_mappings (x64_kernel_vspace (arch_state s)) s)
-    (x64_global_pml4 (arch_state s)) s"
+  "valid_global_vspace_mappings \<equiv> \<top>"
 
 fun
   is_vspace_typ :: "a_type \<Rightarrow> bool"
@@ -891,12 +753,13 @@ definition
 where
   "valid_ao_at p \<equiv> \<lambda>s. \<exists>ao. ko_at (ArchObj ao) p s \<and> valid_vspace_obj ao s"
 
+(* The set S is not used on this architecture. *)
 definition
+  empty_table_arch :: "obj_ref set \<Rightarrow> arch_kernel_obj \<Rightarrow> bool"
+where
   "empty_table_arch S \<equiv> \<lambda> ko.
    case ko of
-     PageMapL4 pm \<Rightarrow>
-       \<forall>x. (\<forall>r. pml4e_ref (pm x) = Some r \<longrightarrow> r \<in> S) \<and>
-            (x \<notin> kernel_mapping_slots \<longrightarrow> pm x = InvalidPML4E)
+     PageMapL4 pm \<Rightarrow> \<forall>x. x \<notin> kernel_mapping_slots \<longrightarrow> pm x = InvalidPML4E
    | PDPointerTable pdpt \<Rightarrow> \<forall>x. pdpt x = InvalidPDPTE
    | PageDirectory pd \<Rightarrow> \<forall>x. pd x = InvalidPDE
    | PageTable pt \<Rightarrow> \<forall>x. pt x = InvalidPTE
@@ -907,53 +770,56 @@ declare empty_table_arch_def[simp]
 definition
   "empty_table S \<equiv> arch_obj_fun_lift (empty_table_arch S) False"
 
-definition
-  "valid_kernel_mappings_if_pm_arch S \<equiv> \<lambda> ko. case ko of
-     (PageMapL4 pm) \<Rightarrow>
-        \<forall>x r. pml4e_ref (pm x) = Some r
-                  \<longrightarrow> ((r \<in> S) = (x \<in> kernel_mapping_slots))
-  | _ \<Rightarrow> True"
+(* Only kernel mapping slots are allowed to refer to elements of S.
+   valid_kernel_mappings below instantiates S with second_level_tables. *)
+definition valid_kernel_mappings_if_pm_arch :: "obj_ref set \<Rightarrow> arch_kernel_obj \<Rightarrow> bool" where
+  "valid_kernel_mappings_if_pm_arch S \<equiv> \<lambda>ko.
+     case ko of
+         PageMapL4 pm \<Rightarrow>
+           \<forall>x r. pml4e_ref (pm x) = Some r \<longrightarrow> r \<in> S \<longrightarrow> x \<in> kernel_mapping_slots
+       | _ \<Rightarrow> True"
 
 declare valid_kernel_mappings_if_pm_arch_def[simp]
 
 definition
   "valid_kernel_mappings_if_pm S \<equiv> arch_obj_fun_lift (valid_kernel_mappings_if_pm_arch S) True"
 
+(* Kernel mappings must not be accessible to the user. *)
 definition
-  "aligned_pte pte \<equiv>
+  "kernel_only_pte pte \<equiv>
      case pte of
-     SmallPagePTE p _ _ \<Rightarrow> vmsz_aligned p X64SmallPage
+       SmallPagePTE _ _ rights \<Rightarrow> rights = {}
      | _ \<Rightarrow> True"
 
-lemmas aligned_pte_simps[simp] =
-       aligned_pte_def[split_simps pte.split]
+lemmas kernel_only_pte_simps[simp] = kernel_only_pte_def[split_simps pte.split]
 
 definition
-  "aligned_pde pde \<equiv>
+  "kernel_only_pde pde \<equiv>
      case pde of
-     LargePagePDE p _ _ \<Rightarrow> vmsz_aligned p X64LargePage
+       LargePagePDE _ _ rights \<Rightarrow> rights = {}
      | _ \<Rightarrow> True"
 
-lemmas aligned_pde_simps[simp] =
-       aligned_pde_def[split_simps pde.split]
+lemmas kernel_only_pde_simps[simp] = kernel_only_pde_def[split_simps pde.split]
 
 definition
-  "aligned_pdpte pdpte \<equiv>
+  "kernel_only_pdpte pdpte \<equiv>
      case pdpte of
-     HugePagePDPTE p _ _ \<Rightarrow> vmsz_aligned p X64HugePage
+       HugePagePDPTE _ _ rights \<Rightarrow> rights = {}
      | _ \<Rightarrow> True"
 
-lemmas aligned_pdpte_simps[simp] =
-       aligned_pdpte_def[split_simps pdpte.split]
+lemmas kernel_only_pdpte_simps[simp] = kernel_only_pdpte_def[split_simps pdpte.split]
 
-(* FIXME x64: this is correct, but do we need the final bit? *)
+(* For kenel mappings we allow references to second-level tables, and references
+   that go outside the kernel window (e.g. kernel ELF window). *)
 definition
-  valid_global_pdpt :: "(9 word \<Rightarrow> pdpte) \<comment> \<open>*\<Rightarrow> 'z::state_ext state\<close> \<Rightarrow> bool"
+  global_table_refs :: "arch_state \<Rightarrow> obj_ref list \<Rightarrow> obj_ref set"
 where
-  "valid_global_pdpt m \<equiv> (\<forall>x\<in>{0 .. 0x1FE}. \<exists>ptr attr R. m x =  HugePagePDPTE ptr attr R)
-                             \<and> (\<exists>t attr R. m 0x1FF = PageDirectoryPDPTE t attr R
-                                 \<comment> \<open>\<and> t \<in> set (x64_global_pds (arch_state s))\<close>)"
+  "global_table_refs as tables \<equiv>
+     set tables \<union> {r. x64_kernel_vspace as r \<noteq> X64VSpaceKernelWindow}"
 
+(* The global tables say nothing about how the kernel window is mapped. They only ensure that
+  no kernel mapping is accessible to the user, and that all tables that can be reached from the
+  global top-level table are global tables. *)
 definition
   valid_global_objs :: "'z::state_ext state \<Rightarrow> bool"
 where
@@ -961,20 +827,25 @@ where
   \<lambda>s. valid_vso_at (x64_global_pml4 (arch_state s)) s \<and>
            obj_at (empty_table (set (second_level_tables (arch_state s))))
                   (x64_global_pml4 (arch_state s)) s \<and>
-      (\<forall>p\<in>set (x64_global_pdpts (arch_state s)).
+      (\<exists>pm. ko_at (ArchObj (PageMapL4 pm)) (x64_global_pml4 (arch_state s)) s \<and>
+            (\<forall>x r. pml4e_ref (pm x) = Some r
+                   \<longrightarrow> r \<in> global_table_refs (arch_state s)
+                                              (second_level_tables (arch_state s)))) \<and>
+      (\<forall>p\<in>set (second_level_tables (arch_state s)).
           \<exists>pdpt. ko_at (ArchObj (PDPointerTable pdpt)) p s \<and>
-                  (\<forall>x. aligned_pdpte (pdpt x) \<and>
+                  (\<forall>x. kernel_only_pdpte (pdpt x) \<and>
                        (\<forall>r. pdpte_ref (pdpt x) = Some r
-                            \<longrightarrow> r \<in> set (x64_global_pds (arch_state s))))
-                  \<and> valid_global_pdpt pdpt) \<and>
+                            \<longrightarrow> r \<in> global_table_refs (arch_state s)
+                                                       (x64_global_pds (arch_state s))))) \<and>
       (\<forall>p\<in>set (x64_global_pds (arch_state s)).
           \<exists>pd. ko_at (ArchObj (PageDirectory pd)) p s \<and>
-                  (\<forall>x. aligned_pde (pd x) \<and>
+                  (\<forall>x. kernel_only_pde (pd x) \<and>
                        (\<forall>r. pde_ref (pd x) = Some r
-                            \<longrightarrow> r \<in> set (x64_global_pts (arch_state s))))) \<and>
+                            \<longrightarrow> r \<in> global_table_refs (arch_state s)
+                                                       (x64_global_pts (arch_state s))))) \<and>
       (\<forall>p\<in>set (x64_global_pts (arch_state s)).
           \<exists>pt. ko_at (ArchObj (PageTable pt)) p s \<and>
-                  (\<forall>x. aligned_pte (pt x)))"
+                  (\<forall>x. kernel_only_pte (pt x)))"
 
 definition
   valid_asid_table :: "(3 word \<rightharpoonup> obj_ref) \<Rightarrow> 'z::state_ext state \<Rightarrow> bool"
@@ -998,7 +869,7 @@ definition
   valid_global_pdpts :: "'z :: state_ext state \<Rightarrow> bool"
 where
   "valid_global_pdpts \<equiv> \<lambda>s.
-   \<forall>p \<in> set (x64_global_pdpts (arch_state s)). typ_at (AArch APDPointerTable) p s"
+   \<forall>p \<in> set (second_level_tables (arch_state s)). typ_at (AArch APDPointerTable) p s"
 
 definition
   valid_cr3 :: "cr3 \<Rightarrow> bool"
@@ -1018,6 +889,18 @@ definition
   hyp_live :: "kernel_object \<Rightarrow> bool"
 where
   "hyp_live ko \<equiv> False"
+
+(* A TCB is live if it is the current FPU owner. The link between the TCB's local ghost variable
+   tcb_cur_fpu and the global x64_current_fpu_owner is enforced by valid_cur_fpu. *)
+definition arch_tcb_live :: "arch_tcb \<Rightarrow> bool" where
+  "arch_tcb_live arch_tcb \<equiv> tcb_cur_fpu arch_tcb"
+
+definition is_tcb_cur_fpu :: "obj_ref \<Rightarrow> 'z::state_ext state \<Rightarrow> bool" where
+  "is_tcb_cur_fpu \<equiv> obj_at (\<lambda>ko. \<exists>tcb. ko = TCB tcb \<and> tcb_cur_fpu (tcb_arch tcb))"
+
+(* Each TCB's local ghost variable tcb_cur_fpu is consistent with the global x64_current_fpu_owner *)
+definition valid_cur_fpu :: "'z::state_ext state \<Rightarrow> bool" where
+  "valid_cur_fpu s \<equiv> \<forall>p. x64_current_fpu_owner (arch_state s) = Some p \<longleftrightarrow> is_tcb_cur_fpu p s"
 
 definition
   issued_ioports :: "arch_state \<Rightarrow> io_port set"
@@ -1041,15 +924,34 @@ where
      cap_ioports cap \<inter> cap_ioports cap' \<noteq> {} \<longrightarrow> cap_ioports cap = cap_ioports cap'"
 
 definition
-  valid_ioports :: "'z::state_ext state \<Rightarrow> bool"
+  valid_ioports_2 :: "(cslot_ptr \<Rightarrow> cap option) \<Rightarrow> arch_state \<Rightarrow> bool"
 where
-  "valid_ioports \<equiv> \<lambda>s. all_ioports_issued (caps_of_state s) (arch_state s) \<and>
-                      ioports_no_overlap (caps_of_state s)"
+  "valid_ioports_2 caps as \<equiv> all_ioports_issued caps as \<and> ioports_no_overlap caps"
+
+abbreviation valid_ioports where
+  "valid_ioports s \<equiv> valid_ioports_2 (caps_of_state s) (arch_state s)"
+
+lemmas valid_ioports_def = valid_ioports_2_def
 
 definition
   valid_x64_irq_state :: "(8 word \<Rightarrow> X64IRQState) \<Rightarrow> bool"
 where
   "valid_x64_irq_state irqState \<equiv> \<forall>irq > maxIRQ. irqState irq = IRQFree"
+
+
+(* Mainly used to discharge the Haskell assertion archMDBAssertions, which is
+   used in CRefine. The invariant says that there is only one IOPortControlCap
+   in the system. *)
+definition ioport_control_unique_2 :: "(cslot_ptr \<Rightarrow> cap option) \<Rightarrow> bool" where
+  "ioport_control_unique_2 caps \<equiv>
+     \<forall>p p'. caps p = Some (ArchObjectCap IOPortControlCap) \<longrightarrow>
+            caps p' = Some (ArchObjectCap IOPortControlCap) \<longrightarrow>
+            p' = p"
+
+locale_abbrev ioport_control_unique where
+  "ioport_control_unique s \<equiv> ioport_control_unique_2 (caps_of_state s)"
+
+lemmas ioport_control_unique_def = ioport_control_unique_2_def
 
 definition
   valid_arch_state :: "'z::state_ext state \<Rightarrow> bool"
@@ -1061,7 +963,9 @@ where
       \<and> valid_global_pds s
       \<and> valid_global_pdpts s
       \<and> valid_cr3 (x64_current_cr3 (arch_state s))
-      \<and> valid_x64_irq_state (x64_irq_state (arch_state s))"
+      \<and> valid_x64_irq_state (x64_irq_state (arch_state s))
+      \<and> ioport_control_unique s
+      \<and> valid_ioports s"
 
 definition
   vs_cap_ref_arch :: "arch_cap \<Rightarrow> vs_ref list option"
@@ -1178,7 +1082,7 @@ definition
 where
   "global_refs \<equiv> \<lambda>s.
   {idle_thread s, x64_global_pml4 (arch_state s)} \<union>
-   range (interrupt_irq_node s) \<union> set (x64_global_pdpts (arch_state s)) \<union>
+   range (interrupt_irq_node s) \<union> set (second_level_tables (arch_state s)) \<union>
    set (x64_global_pds (arch_state s)) \<union> set (x64_global_pts (arch_state s))"
 
 definition
@@ -1430,6 +1334,13 @@ lemma vs_lookup_stateI:
   shows "(ref \<rhd> p) s'"
   using 1 vs_lookup_sub [OF ko table] by blast
 
+lemma vs_lookup_pages_stateI:
+  assumes 1: "(ref \<unrhd> p) s"
+  assumes ko: "\<And>ko p. ko_at ko p s \<Longrightarrow> obj_at (\<lambda>ko'. vs_refs_pages ko \<subseteq> vs_refs_pages ko') p s'"
+  assumes table: "graph_of (x64_asid_table (arch_state s)) \<subseteq> graph_of (x64_asid_table (arch_state s'))"
+  shows "(ref \<unrhd> p) s'"
+  using 1 vs_lookup_pages_sub [OF ko table] by blast
+
 lemma valid_vspace_objsD:
   "\<lbrakk> (ref \<rhd> p) s; ko_at (ArchObj ao) p s; valid_vspace_objs s \<rbrakk> \<Longrightarrow> valid_vspace_obj ao s"
   by (fastforce simp add: valid_vspace_objs_def)
@@ -1528,6 +1439,15 @@ lemmas aa_type_elims[elim!] =
    aa_type_AASIDPoolE aa_type_AUserDataE aa_type_ADeviceDataE
    aa_type_APageDirectoryE aa_type_APageTableE aa_type_APDPointerTableE aa_type_APageMapL4E
 
+lemma arch_tcb_live_simps[simp]:
+  "\<And>f. arch_tcb_live (tcb_context_update f arch_tcb) = arch_tcb_live arch_tcb"
+  by (simp_all add: arch_tcb_live_def)
+
+lemma arch_tcb_live_context_simps[simp]:
+  "\<And>f. arch_tcb_live (arch_tcb_context_set f arch_tcb) = arch_tcb_live arch_tcb"
+  "\<And>f. arch_tcb_live (arch_tcb_set_registers f arch_tcb) = arch_tcb_live arch_tcb"
+  by (simp_all add: arch_tcb_context_set_def arch_tcb_set_registers_def)
+
 lemma wellformed_arch_typ:
    assumes P: "\<And>P p T. \<lbrace>\<lambda>s. P (typ_at T p s)\<rbrace> f \<lbrace>\<lambda>rv s. P (typ_at T p s)\<rbrace>"
    shows   "\<lbrace>\<lambda>s. arch_valid_obj ao s\<rbrace> f \<lbrace>\<lambda>rv s. arch_valid_obj ao s\<rbrace>"
@@ -1576,6 +1496,13 @@ lemma pageBits_clb_less_word_bits [simp]:
 
 end
 
+locale Arch_asid_table_update_eq = Arch +
+  fixes f :: "'z::state_ext state \<Rightarrow> 'c::state_ext state"
+  assumes asid_table: "x64_asid_table (arch_state (f s)) = x64_asid_table (arch_state s)"
+  assumes second_level_tables: "second_level_tables (arch_state (f s)) = second_level_tables (arch_state s)"
+
+locale Arch_p_asid_table_update_eq = Arch_pspace_update_eq + Arch_asid_table_update_eq
+
 context Arch_pspace_update_eq begin
 
 lemma in_user_frame_update[iff]:
@@ -1605,7 +1532,7 @@ lemma valid_global_pds_update [iff]:
   by (simp add: valid_global_pds_def)
 
 lemma valid_global_pdpts_update [iff]:
-  "x64_global_pdpts (arch_state (f s)) = x64_global_pdpts (arch_state s) \<Longrightarrow>
+  "second_level_tables (arch_state (f s)) = second_level_tables (arch_state s) \<Longrightarrow>
    valid_global_pdpts (f s) = valid_global_pdpts s"
   by (simp add: valid_global_pdpts_def)
 
@@ -1641,36 +1568,6 @@ lemma equal_kernel_mappings_update [iff]:
   "equal_kernel_mappings (f s) = equal_kernel_mappings s"
   by (simp add: equal_kernel_mappings_def)
 
-lemma valid_pt_kernel_mappings [iff]:
-  "valid_pde_kernel_mappings pde vref uses (f s)
-      = valid_pde_kernel_mappings pde vref uses s"
-  by (cases pde, simp_all add: valid_pde_kernel_mappings_def)
-
-lemma valid_pd_kernel_mappings [iff]:
-  "valid_pd_kernel_mappings uses vref (f s)
-      = valid_pd_kernel_mappings uses vref s"
-  by (rule ext, simp add: valid_pd_kernel_mappings_def)
-
-lemma valid_pdpte_kernel_mappings [iff]:
-  "valid_pdpte_kernel_mappings pde vref uses (f s)
-      = valid_pdpte_kernel_mappings pde vref uses s"
-  by (cases pde, simp_all add: valid_pdpte_kernel_mappings_def)
-
-lemma valid_pdpt_kernel_mappings [iff]:
-  "valid_pdpt_kernel_mappings uses vref (f s)
-      = valid_pdpt_kernel_mappings uses vref s"
-  by (rule ext, simp add: valid_pdpt_kernel_mappings_def)
-
-lemma valid_pml4e_kernel_mappings [iff]:
-  "valid_pml4e_kernel_mappings pde vref uses (f s)
-      = valid_pml4e_kernel_mappings pde vref uses s"
-  by (cases pde, simp_all add: valid_pml4e_kernel_mappings_def)
-
-lemma valid_pml4_kernel_mappings [iff]:
-  "valid_pml4_kernel_mappings uses (f s)
-      = valid_pml4_kernel_mappings uses s"
-  by (rule ext, simp add: valid_pml4_kernel_mappings_def)
-
 (* FIXME: Clagged *)
 lemma get_cap_update [iff]:
   "(fst (get_cap p (f s)) = {(cap, f s)}) = (fst (get_cap p s) = {(cap, s)})"
@@ -1700,7 +1597,50 @@ lemma global_refs_update [iff]:
 
 end
 
+context Arch_p_asid_table_update_eq begin
+
+lemma vs_lookup_update[iff]:
+  "vs_lookup (f s) = vs_lookup s"
+  by (auto elim!: vs_lookup_stateI simp: asid_table obj_at_def)
+
+lemma vspace_at_asid_update[iff]:
+  "vspace_at_asid asid pt (f s) = vspace_at_asid asid pt s"
+  by (simp add: vspace_at_asid_def)
+
+lemma vs_lookup_pages_update[iff]:
+  "vs_lookup_pages (f s) = vs_lookup_pages s"
+  by (auto elim!: vs_lookup_pages_stateI simp: asid_table obj_at_def)
+
+lemma valid_vs_lookup_update [iff]:
+  "valid_vs_lookup (f s) = valid_vs_lookup s"
+  by (simp add: valid_vs_lookup_def asid_table )
+
+lemma valid_table_caps_update [iff]:
+  "valid_table_caps (f s) = valid_table_caps s"
+  by (simp add: valid_table_caps_def asid_table pspace second_level_tables)
+
+lemma valid_vspace_objs_update [iff]:
+  "valid_vspace_objs (f s) = valid_vspace_objs s"
+  by (simp add: valid_vspace_objs_def pspace)
+
+lemma valid_arch_caps_update [iff]:
+  "valid_arch_caps (f s) = valid_arch_caps s"
+  by (simp add: valid_arch_caps_def asid_table)
+
+lemma valid_kernel_mappings_update [iff]:
+  "valid_kernel_mappings (f s) = valid_kernel_mappings s"
+  by (simp add: valid_kernel_mappings_def pspace second_level_tables)
+
+lemma valid_asid_map_update [iff]:
+  "valid_asid_map (f s) = valid_asid_map s"
+  by (simp add: valid_asid_map_def)
+
+end
+
 context Arch_p_arch_update_eq begin
+
+sublocale Arch_p_asid_table_update_eq
+  by unfold_locales (simp add: arch)+
 
 lemma vs_lookup1_update [iff]:
   "vs_lookup1 (f s) = vs_lookup1 s"
@@ -1710,10 +1650,6 @@ lemma vs_lookup_trans_update [iff]:
   "vs_lookup_trans (f s) = vs_lookup_trans s"
   by simp
 
-lemma vs_lookup_update [iff]:
-  "vs_lookup (f s) = vs_lookup s"
-  by (simp add: vs_lookup_def arch)
-
 lemma vs_lookup_pages1_update [iff]:
   "vs_lookup_pages1 (f s) = vs_lookup_pages1 s"
   by (simp add: vs_lookup_pages1_def)
@@ -1722,25 +1658,17 @@ lemma vs_lookup_pages_trans_update [iff]:
   "vs_lookup_pages_trans (f s) = vs_lookup_pages_trans s"
   by simp
 
-lemma vs_lookup_pages_update [iff]:
-  "vs_lookup_pages (f s) = vs_lookup_pages s"
-  by (simp add: vs_lookup_pages_def arch)
-
-lemma valid_vs_lookup_update [iff]:
-  "valid_vs_lookup (f s) = valid_vs_lookup s"
-  by (simp add: valid_vs_lookup_def arch)
-
-lemma valid_table_caps_update [iff]:
-  "valid_table_caps (f s) = valid_table_caps s"
-  by (simp add: valid_table_caps_def arch)
-
 lemma valid_ioports_update[iff]:
   "valid_ioports (f s) = valid_ioports s"
-  by (clarsimp simp: valid_ioports_def arch)
+  by (simp add: arch)
+
+lemma valid_cur_fpu_update [iff]:
+  "valid_cur_fpu (f s) = valid_cur_fpu s"
+  by (auto simp: valid_cur_fpu_def is_tcb_cur_fpu_def arch)
 
 end
 
-context Arch begin global_naming X64
+context Arch begin arch_global_naming
 
 lemma global_refs_equiv:
   assumes "idle_thread s = idle_thread s'"
@@ -1765,15 +1693,47 @@ lemma global_refs_lift:
   apply (rule hoare_vcg_prop)
   done
 
+(* this is the obvious version that doesn't expose IO ports, exported to generic theory *)
 lemma valid_arch_state_lift:
   assumes typs: "\<And>T p. \<lbrace>typ_at (AArch T) p\<rbrace> f \<lbrace>\<lambda>_. typ_at (AArch T) p\<rbrace>"
   assumes arch: "\<And>P. \<lbrace>\<lambda>s. P (arch_state s)\<rbrace> f \<lbrace>\<lambda>_ s. P (arch_state s)\<rbrace>"
+  assumes caps: "\<And>P. \<lbrace>\<lambda>s. P (caps_of_state s)\<rbrace> f \<lbrace>\<lambda>_ s. P (caps_of_state s)\<rbrace>"
   shows "\<lbrace>valid_arch_state\<rbrace> f \<lbrace>\<lambda>_. valid_arch_state\<rbrace>"
   apply (simp add: valid_arch_state_def valid_asid_table_def
                    valid_global_pts_def valid_global_pds_def valid_global_pdpts_def)
   apply (rule hoare_lift_Pf[where f="\<lambda>s. arch_state s"])
-   apply (wp arch typs hoare_vcg_conj_lift hoare_vcg_const_Ball_lift)+
+   apply (wp arch typs caps hoare_vcg_conj_lift hoare_vcg_const_Ball_lift)+
   done
+
+(* we usually have a rule for valid_ioports and ioport_control_unique, but they often come with
+   side-conditions *)
+lemma valid_arch_state_lift_ioports_typ_at:
+  assumes typs: "\<And>T p. \<lbrace>typ_at (AArch T) p\<rbrace> f \<lbrace>\<lambda>_. typ_at (AArch T) p\<rbrace>"
+  assumes arch: "\<And>P. \<lbrace>\<lambda>s. P (arch_state s)\<rbrace> f \<lbrace>\<lambda>_ s. P (arch_state s)\<rbrace>"
+  assumes ports: "\<lbrace> Q \<rbrace> f \<lbrace>\<lambda>_. valid_ioports \<rbrace>"
+  assumes control: "\<lbrace> P \<rbrace> f \<lbrace>\<lambda>_. ioport_control_unique\<rbrace>"
+  shows "\<lbrace>valid_arch_state and Q and P\<rbrace> f \<lbrace>\<lambda>_. valid_arch_state\<rbrace>"
+  apply (simp add: valid_arch_state_def valid_asid_table_def
+                   valid_global_pts_def valid_global_pds_def valid_global_pdpts_def)
+  apply wp_pre
+   (* isolate the `valid_ioports_2 (caps_of_state s) (arch_state s)` at the end,
+      because we don't want wps to act on (arch_state s) there. *)
+   apply (rule hoare_vcg_conj_lift[rotated])+
+            apply (rule ports)
+           apply (wps arch | wp control typs hoare_vcg_op_lift)+
+  apply simp
+  done
+
+lemmas valid_cur_fpu_defs = valid_cur_fpu_def is_tcb_cur_fpu_def obj_at_def
+
+lemma valid_cur_fpu_is_tcb_cur_fpu_unique:
+  "\<lbrakk>valid_cur_fpu s; is_tcb_cur_fpu p s; is_tcb_cur_fpu p' s\<rbrakk> \<Longrightarrow> p = p'"
+  by (metis valid_cur_fpu_def option.inject)
+
+lemma valid_cur_fpu_is_tcb_cur_fpu_unique':
+  "\<lbrakk>valid_cur_fpu s; kheap s p = Some (TCB tcb); tcb_cur_fpu (tcb_arch tcb);
+    kheap s p' = Some (TCB tcb'); tcb_cur_fpu (tcb_arch tcb')\<rbrakk> \<Longrightarrow> p = p'"
+  by (clarsimp simp: valid_cur_fpu_is_tcb_cur_fpu_unique is_tcb_cur_fpu_def obj_at_def)
 
 lemma aobj_at_default_arch_cap_valid:
   assumes "ty \<noteq> ASIDPoolObj"
@@ -1866,7 +1826,7 @@ lemma page_directory_pde_atI:
    subgoal by (auto simp: bit_simps)
   apply (rule sym, rule add_mask_lower_bits)
    apply (simp add: pd_bits_def pageBits_def table_size)
-  apply (simp)
+  apply (simp del: bit_shiftl_iff bit_shiftl_word_iff)
   apply (subst upper_bits_unset_is_l2p_64[unfolded word_bits_conv])
    apply (simp add: pd_bits_def pageBits_def table_size)
   apply (rule shiftl_less_t2n)
@@ -1884,7 +1844,7 @@ lemma page_table_pte_atI:
    subgoal by (auto simp: bit_simps)
   apply (rule sym, rule add_mask_lower_bits)
    apply (simp add: bit_simps)
-  apply simp
+  apply (simp del: bit_shiftl_iff bit_shiftl_word_iff)
   apply (subst upper_bits_unset_is_l2p_64[unfolded word_bits_conv])
    apply (simp add: bit_simps)
   apply (rule shiftl_less_t2n)
@@ -1902,7 +1862,7 @@ lemma pd_pointer_table_pdpte_atI:
    subgoal by (auto simp: bit_simps)
   apply (rule sym, rule add_mask_lower_bits)
    apply (simp add: bit_simps)
-  apply simp
+  apply (simp del: bit_shiftl_iff bit_shiftl_word_iff)
   apply (subst upper_bits_unset_is_l2p_64[unfolded word_bits_conv])
    apply (simp add: bit_simps)
   apply (rule shiftl_less_t2n)
@@ -1920,7 +1880,7 @@ lemma page_map_l4_pml4e_atI:
    subgoal by (auto simp: bit_simps)
   apply (rule sym, rule add_mask_lower_bits)
    apply (simp add: bit_simps)
-  apply simp
+  apply (simp del: bit_shiftl_iff bit_shiftl_word_iff)
   apply (subst upper_bits_unset_is_l2p_64[unfolded word_bits_conv])
    apply (simp add: bit_simps)
   apply (rule shiftl_less_t2n)
@@ -2774,21 +2734,6 @@ lemma empty_table_is_valid:
    \<Longrightarrow> valid_vspace_obj ao s"
   by (cases ao, simp_all add: empty_table_def)
 
-lemma empty_table_pml4e_refD:
-  "\<lbrakk> pml4e_ref (pm x) = Some r; empty_table S (ArchObj (PageMapL4 pm)) \<rbrakk> \<Longrightarrow>
-  r \<in> S"
-  by (simp add: empty_table_def)
-
-lemma valid_global_pdptsD:
-  "\<lbrakk>r \<in> set (x64_global_pdpts (arch_state s)); valid_global_objs s;  ko_at (ArchObj (PDPointerTable pdpt)) r s\<rbrakk>
-    \<Longrightarrow>  (\<forall>x. aligned_pdpte (pdpt x))
-             \<and> (\<forall>r. pdpte_ref (pdpt x) = Some r
-                     \<longrightarrow> r \<in> set (x64_global_pds (arch_state s)))
-             \<and> valid_global_pdpt pdpt"
-  apply (clarsimp simp: valid_global_objs_def)
-  apply (drule_tac x=r in bspec, assumption)
-  by (auto simp: obj_at_def)
-
 lemma valid_table_caps_pdD:
   "\<lbrakk> caps_of_state s p = Some (ArchObjectCap (PageDirectoryCap pd None));
      valid_table_caps s \<rbrakk> \<Longrightarrow>
@@ -2993,9 +2938,25 @@ lemma vs_lookup_2ConsD:
   apply (fastforce simp: vs_lookup1_def)
   done
 
-lemma global_refs_asid_table_update [iff]:
-  "global_refs (s\<lparr>arch_state := x64_asid_table_update f (arch_state s)\<rparr>) = global_refs s"
-  by (simp add: global_refs_def)
+lemma global_refs_updates[simp]:
+  "\<And>f. global_refs (s\<lparr>arch_state := x64_asid_table_update f (arch_state s)\<rparr>) = global_refs s"
+  "\<And>f. global_refs (s\<lparr>arch_state := x64_current_fpu_owner_update f (arch_state s)\<rparr>) = global_refs s"
+  by (auto simp: global_refs_def)
+
+(* FIXME: pspace_update_eq is interpreted for arch_state_update later, in Invariants_AI *)
+lemma valid_arch_state_updates[simp]:
+  "\<And>f. valid_arch_state (s\<lparr>arch_state := x64_current_fpu_owner_update f (arch_state s)\<rparr>) = valid_arch_state s"
+  by (auto simp: valid_arch_state_def valid_asid_table_def valid_global_pts_def valid_global_pds_def
+                 valid_global_pdpts_def valid_ioports_def all_ioports_issued_def issued_ioports_def
+                 Arch_pspace_update_eq.caps_of_state_update Arch_pspace_update_eq_def pspace_update_eq_def
+                 obj_at_def a_type_simps)
+
+(* FIXME: pspace_update_eq is interpreted for arch_state_update later, in Invariants_AI *)
+lemma valid_global_objs_updates[simp]:
+  "\<And>f. valid_global_objs (s\<lparr>arch_state := x64_current_fpu_owner_update f (arch_state s)\<rparr>) = valid_global_objs s"
+  by (auto simp: valid_global_objs_def global_table_refs_def
+                 Arch_pspace_update_eq.valid_vso_at_update Arch_pspace_update_eq_def pspace_update_eq_def
+                 obj_at_def a_type_simps)
 
 lemma pspace_in_kernel_window_arch_update[simp]:
   "x64_kernel_vspace (f (arch_state s)) = x64_kernel_vspace (arch_state s)
@@ -3030,7 +2991,7 @@ lemma vs_cap_ref_eq_imp_table_cap_ref_eq:
                   arch_cap_fun_lift_def
           split: cap.splits arch_cap.splits vmpage_size.splits option.splits)
 
-lemma acap_rights_update_id [intro!, simp]:
+lemma wf_acap_rights_update_id [intro!, simp]:
   "\<lbrakk>wellformed_acap cap\<rbrakk> \<Longrightarrow> acap_rights_update (acap_rights cap) cap = cap"
   unfolding wellformed_acap_def acap_rights_update_def
   by (auto split: arch_cap.splits)
@@ -3205,92 +3166,54 @@ lemma valid_tcb_arch_ref_lift:
   "tcb_arch_ref t = tcb_arch_ref t' \<Longrightarrow> valid_arch_tcb (tcb_arch t) = valid_arch_tcb (tcb_arch t')"
   by (simp add: valid_arch_tcb_def tcb_arch_ref_def)
 
-lemma valid_arch_tcb_context_update[simp]:
-  "valid_arch_tcb (tcb_context_update f t) = valid_arch_tcb t"
-  unfolding valid_arch_tcb_def obj_at_def by simp
+lemma valid_arch_tcb_simps[simp]:
+  "\<And>f. valid_arch_tcb (tcb_context_update f t) = valid_arch_tcb t"
+  "\<And>f. valid_arch_tcb (tcb_cur_fpu_update f t) = valid_arch_tcb t"
+  by (simp add: valid_arch_tcb_def)+
 
-lemma valid_arch_arch_tcb_context_set[simp]:
-  "valid_arch_tcb (arch_tcb_context_set a t) = valid_arch_tcb t"
-  by (simp add: arch_tcb_context_set_def)
+lemma valid_arch_tcb_context_simps[simp]:
+  "\<And>a. valid_arch_tcb (arch_tcb_context_set a t) = valid_arch_tcb t"
+  "\<And>a. valid_arch_tcb (arch_tcb_set_registers a t) = valid_arch_tcb t"
+  by (simp add: arch_tcb_context_set_def arch_tcb_set_registers_def)+
 
-lemma tcb_arch_ref_context_update:
+lemma tcb_arch_ref_simps[simp]:
+  "\<And>f. tcb_arch_ref (tcb_ipc_buffer_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_mcpriority_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_flags_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_ctable_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_vtable_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_reply_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_caller_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_ipcframe_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_state_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_fault_handler_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_fault_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_bound_notification_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_domain_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_priority_update f tcb) = tcb_arch_ref tcb"
+  "\<And>f. tcb_arch_ref (tcb_time_slice_update f tcb) = tcb_arch_ref tcb"
   "tcb_arch_ref (t\<lparr>tcb_arch := (arch_tcb_context_set a (tcb_arch t))\<rparr>) = tcb_arch_ref t"
-  by (simp add: tcb_arch_ref_def arch_tcb_context_set_def)
-
-lemma tcb_arch_ref_set_registers:
   "tcb_arch_ref (tcb\<lparr>tcb_arch := arch_tcb_set_registers regs (tcb_arch tcb)\<rparr>) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def arch_tcb_set_registers_def)
-
-lemma valid_arch_arch_tcb_set_registers[simp]:
-  "valid_arch_tcb (arch_tcb_set_registers a t) = valid_arch_tcb t"
-  by (simp add: arch_tcb_set_registers_def)
-
-lemma tcb_arch_ref_ipc_buffer_update: "\<And>tcb.
-       tcb_arch_ref (tcb_ipc_buffer_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_mcpriority_update: "\<And>tcb.
-       tcb_arch_ref (tcb_mcpriority_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_ctable_update: "\<And>tcb.
-       tcb_arch_ref (tcb_ctable_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_vtable_update: "\<And>tcb.
-       tcb_arch_ref (tcb_vtable_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_reply_update: "\<And>tcb.
-       tcb_arch_ref (tcb_reply_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_caller_update: "\<And>tcb.
-       tcb_arch_ref (tcb_caller_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_ipcframe_update: "\<And>tcb.
-       tcb_arch_ref (tcb_ipcframe_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_state_update: "\<And>tcb.
-       tcb_arch_ref (tcb_state_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_fault_handler_update: "\<And>tcb.
-       tcb_arch_ref (tcb_fault_handler_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_fault_update: "\<And>tcb.
-       tcb_arch_ref (tcb_fault_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-lemma tcb_arch_ref_bound_notification_update: "\<And>tcb.
-       tcb_arch_ref (tcb_bound_notification_update f tcb) = tcb_arch_ref tcb"
-  by (simp add: tcb_arch_ref_def)
-
-
-lemmas tcb_arch_ref_simps[simp] = tcb_arch_ref_ipc_buffer_update tcb_arch_ref_mcpriority_update
-  tcb_arch_ref_ctable_update tcb_arch_ref_vtable_update tcb_arch_ref_reply_update
-  tcb_arch_ref_caller_update tcb_arch_ref_ipcframe_update tcb_arch_ref_state_update
-  tcb_arch_ref_fault_handler_update tcb_arch_ref_fault_update tcb_arch_ref_bound_notification_update
-  tcb_arch_ref_context_update tcb_arch_ref_set_registers
+  by (auto simp: tcb_arch_ref_def arch_tcb_set_registers_def arch_tcb_context_set_def)
 
 lemma hyp_live_tcb_def: "hyp_live (TCB tcb) = bound (tcb_arch_ref tcb)"
   by (clarsimp simp: hyp_live_def tcb_arch_ref_def)
 
 lemma hyp_live_tcb_simps[simp]:
-"\<And>tcb f. hyp_live (TCB (tcb_ipc_buffer_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_mcpriority_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_ctable_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_vtable_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_reply_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_caller_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_ipcframe_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_state_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_fault_handler_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_fault_update f tcb)) = hyp_live (TCB tcb)"
-"\<And>tcb f. hyp_live (TCB (tcb_bound_notification_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_ipc_buffer_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_mcpriority_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_ctable_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_vtable_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_reply_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_caller_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_ipcframe_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_state_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_fault_handler_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_fault_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_bound_notification_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_domain_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_priority_update f tcb)) = hyp_live (TCB tcb)"
+  "\<And>f. hyp_live (TCB (tcb_time_slice_update f tcb)) = hyp_live (TCB tcb)"
   by (simp_all add: hyp_live_tcb_def)
 
 
@@ -3369,6 +3292,16 @@ proof -
     by (fastforce dest: ko elim: vs_lookup_pages1_stateI2)
   thus ?thesis by (rule rtrancl_mono)
 qed
+
+(* unused on this architecture *)
+declare is_irq_control_descendant_def[simp]
+declare should_be_arch_parent_of_def[simp]
+
+lemma above_pptr_base_canonical:
+  "pptr_base \<le> p \<Longrightarrow> canonical_address p"
+  unfolding canonical_address_def canonical_address_of_def scast_ucast_mask_compare
+  by (rule disjI2, erule order_trans[rotated])
+     (simp add: pptr_base_def pptrBase_def mask_def)
 
 end
 
